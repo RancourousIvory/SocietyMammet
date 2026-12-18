@@ -2,7 +2,9 @@
 
 A Dalamud plugin (API 15) that shows a **daily allied society quest plan**: which societies to do with today's 12 allowances, in what order, and **which class to be on** for each. It's a sibling of Island Mammet and Leve Mammet and uses their patterns: borderless Accountant-style overlay, a `/asq` checklist window, a server info bar entry, no chat messages.
 
-Status: steps 1 (widget), 2 (planner) and 3 (XP recording) built 2026-11-22; see README.md. Since 2026-11-22, every combat society with a scaling band (HW and SB too) is checked for the XP tier automatically, and leftover allowances go to crafting/gathering before combat societies that give no XP. On 2026-11-23 the XP tier was narrowed to Pixies, Arkasodara and Pelupelu (`Society.GivesXp`, Shadowbringers onward): Kojin paid only 2.65× the formula against 5.9× for Pixies and Arkasodara, so Vanu Vanu, Vath, Kojin, Ananta and the ARR combat societies are planned like crafting/gathering (reputation only, days to Bloodsworn, stop at max rank). On 2026-12-12 a toggle was added: Leveling (the plan above) or Reputation (every society to max rank, most days left first, rank-up days before that, `Planner.BuildReputation`). Step 4 not started.
+> This is the original design, kept for background. The [README](README.md) describes the plugin as it is. Main differences: the class for an XP society is picked by role and then by highest level, not by XP share; a click can optionally change gearset and teleport (off by default); and per-society skips, leveling-focus classes, choosing the XP societies, a "newest expansion only" setting and a Classes tab were never built.
+
+Status: steps 1 (widget), 2 (planner) and 3 (XP recording) built 2026-11-22; see README.md. Since 2026-11-22, every combat society with a scaling band (HW and SB too) is checked for the XP tier automatically, and leftover allowances go to crafting/gathering before combat societies that give no XP. On 2026-11-23 the XP tier was narrowed to Pixies, Arkasodara and Pelupelu (`Society.GivesXp`, Shadowbringers onward): Kojin paid only 2.65× the formula against 5.9× for Pixies and Arkasodara, so Vanu Vanu, Vath, Kojin, Ananta and the ARR combat societies are planned like crafting/gathering (reputation only, days to Bloodsworn, stop at max rank). On 2026-12-12 a toggle was added: Leveling (the plan above) or Reputation (every society to max rank, most days left first, rank-up days before that, `Planner.BuildReputation`). Step 4 is done except the Classes tab.
 
 ## Goals
 
@@ -11,7 +13,7 @@ Status: steps 1 (widget), 2 (planner) and 3 (XP recording) built 2026-11-22; see
 3. **Crafting and gathering societies stop at Bloodsworn.** Combat societies keep going after max rank (XP and currency); crafting and gathering ones drop off the list for good.
 4. **Live from the game.** Ranks, reputation, allowances, today's accepted/finished quests and class levels all come from the client. Everything static comes from the game's own sheets, so new patches mostly just work.
 
-Non-goals: accepting, doing or turning in quests; teleporting; anything that sends data to the server.
+Non-goals: accepting, doing or turning in quests; acting without a click. (Teleporting was a non-goal at first. Since 2026-12-13 a click can do it, and it's off by default.)
 
 ## What the game data says
 
@@ -120,7 +122,7 @@ Borderless, shown after the daily reset until the allowances are spent (or dismi
 - **Header:** allowances left and time to the 15:00 UTC reset.
 - **Rows:** society, three boxes for today's quests, the recommended class and its level (XP tier), the estimated or recorded XP share, and rank with reputation.
 - **Click a society** to flag its quest-giver on the map; hover for zone and nearest aetheryte.
-- **Class hint:** if your current class isn't the one the next row wants, a line says so. The plugin never switches gearsets itself.
+- **Class hint:** if your current class isn't the one the next row wants, a line says so. The plugin never switches gearsets unless click to travel is on and you click a row.
 - Hides in duties, combat and cutscenes (each configurable), lock position, opacity, **×** hides until the next reset: as in the other Mammets.
 - **Server info bar:** `ASQ 9/12`; click to open the checklist.
 
@@ -140,12 +142,13 @@ Borderless, shown after the daily reset until the allowances are spent (or dismi
 | `Plugin.cs` | Services, commands, DTR entry, framework update throttle (1 s) |
 | `SocietyData.cs` | Sheets → societies (type from daily quests' `ClassJobCategory0`, band from `ClassJobLevel`/`LevelMax`, ExpFactor, max rank, issuer and map position) |
 | `GameState.cs` | Allowances, ranks and reputation, today's daily quests, class levels; raises "changed" |
-| `XpTable.cs` | Estimated XP per quest from `ParamGrow`; recorded XP from turn-ins, per society and level |
+| `XpLog.cs` | Estimated XP per quest from `ParamGrow`; recorded XP from turn-ins, per society and level |
 | `Planner.cs` | Steps 1 and 2 (pure functions, testable offline) |
-| `Widget.cs` | Overlay |
+| `Widget.cs`, `PlanView.cs`, `SocietyView.cs` | Overlay, and the plan and society tables it shares with the window |
+| `Travel.cs`, `Aetherytes.cs`, `Clicks.cs` | Optional click to travel: gearset, nearest aetheryte, teleport |
 | `MainWindow.cs` | Checklist tabs |
-| `Configuration.cs` | Settings, per-day skips, recorded XP |
-| `tests/PlannerHarness` | Builds `SocietyData` from the game's sqpack and runs `Planner` against made-up class levels and ranks |
+| `Configuration.cs` | Settings, recorded XP, daily rank snapshots |
+| `tests/SocietyHarness` | Builds `SocietyData` from the game's sqpack and runs `Planner` against made-up class levels and ranks |
 
 ## Build order
 
@@ -156,5 +159,5 @@ Borderless, shown after the daily reset until the allowances are spent (or dismi
 
 ## Risks
 
-- Read-only plugins are still third-party tools and against the game's terms of service; this one only reads and never sends anything.
+- Plugins are third-party tools and against the game's terms of service, read-only or not. This one only reads, except for click to travel.
 - XP shares are estimates until a few turn-ins have been recorded per society.

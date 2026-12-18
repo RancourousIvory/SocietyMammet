@@ -226,6 +226,17 @@ Console.WriteLine("== Rank-up days (Reputation mode)");
     var p2 = Planner.Build(data, new PlanInput(12, id => id == dwf.Id ? after : Maxed(data.ById[id]), _ => 100, 100, Mode: PlanMode.Reputation));
     Expect($"ranked up earlier today, 3 done: 3 bonus left -> {p2.Rows.FirstOrDefault()?.ToTake}", p2.Rows.FirstOrDefault() is { ToTake: 3 });
     Expect("days count today's bonus quests", data.DaysToMax(dwf, 6, 0, 1320, 3, 1) == data.DaysToMax(dwf, 6, 0, 1320, 0) );
+    // Notes and flags follow the allowances left, and quests already in the journal count toward the bar.
+    PlanRow? One(SocietyState st, int allowances) => Planner.Build(data, new PlanInput(allowances, id => id == dwf.Id ? st : Maxed(data.ById[id]), _ => 100, 100, Mode: PlanMode.Reputation)).Rows.FirstOrDefault();
+    var ready0 = One(new SocietyState { Rank = 5, Reputation = 990, Needed = 990 }, 0);
+    Expect($"bar full, no allowances: only the rank-up quest -> {ready0?.Note}", ready0 is { ToTake: 0, RankUpToday: true } && !ready0.Note.Contains("then"));
+    var short1 = One(new SocietyState { Rank = 5, Reputation = 900, Needed = 990 }, 1);
+    Expect("2 quests to fill, 1 allowance: not a rank-up day", short1 is { ToTake: 1, RankUpToday: false, Note: "" });
+    var four = One(new SocietyState { Rank = 5, Reputation = 900, Needed = 990 }, 4);
+    Expect($"4 allowances: 1 bonus -> {four?.Note}", four is { ToTake: 4, RankUpToday: true } && four.Note.EndsWith("then 1 bonus"));
+    var journal = One(new SocietyState { Rank = 5, Reputation = 900, Needed = 990, Accepted = 3 }, 9);
+    Expect("3 accepted quests fill the bar: rank-up day, 3 bonus to take", journal is { ToTake: 3, RankUpToday: true });
+    Expect("a rank with no known requirement gives no estimate", data.DaysToMax(dwf, 99, 0, 0, 0) == null && data.StartRank(dwf.Id) == 3);
     // Rank-up to max rank opens no bonus quests.
     var toMaxWithBonus = data.DaysToMax(dwf, 7, 1700, 1730, 0);
     Expect($"Sworn 1700/1730: Bloodsworn today ({toMaxWithBonus})", toMaxWithBonus == 1);

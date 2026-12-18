@@ -80,7 +80,7 @@ public sealed class Widget : ThemedWindow
         if (ImGui.IsItemHovered())
         {
             ImGui.SetTooltip("Click: open Society Mammet");
-            if (ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+            if (Clicks.Clicked(ImGuiMouseButton.Left))
                 mainWindow.IsOpen = true;
         }
         ImGui.SameLine();

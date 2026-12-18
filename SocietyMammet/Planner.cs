@@ -222,18 +222,29 @@ public static class Planner
             var (c, lvl) = pick.Value;
             var xpToo = s.GivesXp && lvl >= s.QuestLevel && lvl <= s.LevelMax && lvl < input.LevelCap ? " · XP too" : "";
             var next = data.RankName(st.Rank + 1);
-            var (open, note) = rankUp switch
+            var take = Take(rankUp switch
             {
-                // Bar already full: the rank-up quest first, then today's quests plus the 3 it opens.
-                RankUp.Ready => (Open(st) + SocietyData.QuestsPerSocietyPerDay, $"rank-up quest to {next} first, then {Open(st) + SocietyData.QuestsPerSocietyPerDay} quests"),
-                // Today's quests fill the bar: do them, the rank-up quest, then 3 bonus quests.
-                RankUp.Today => (Open(st) + SocietyData.QuestsPerSocietyPerDay, $"rank-up day: {QuestsToFill(data, s, st)} quest{(QuestsToFill(data, s, st) == 1 ? "" : "s")}, rank-up quest to {next}, then 3 bonus"),
+                // Today's quests plus the 3 the rank-up quest opens.
+                RankUp.Ready or RankUp.Today => Open(st) + SocietyData.QuestsPerSocietyPerDay,
                 // Bar full at the rank below max: only the rank-up quest is left, and max rank opens no bonus.
-                RankUp.ToMax => (0, $"rank-up quest to {next}: no more dailies needed"),
-                _ => (Open(st), ""),
+                RankUp.ToMax => 0,
+                _ => Open(st),
+            });
+            // The notes say what the allowances left can actually do.
+            var today = rankUp;
+            var fill = QuestsToFill(data, s, st);
+            if (rankUp == RankUp.Today && take + st.Accepted < fill)
+                today = RankUp.None; // not enough allowances left to fill the bar today
+            var bonus = Math.Max(0, take - Open(st));
+            var note = today switch
+            {
+                RankUp.Ready => $"rank-up quest to {next} first" + (take + st.Accepted > 0 ? $", then {take + st.Accepted} quest{(take + st.Accepted == 1 ? "" : "s")}" : ""),
+                RankUp.Today => $"rank-up day: {fill} quest{(fill == 1 ? "" : "s")}, rank-up quest to {next}" + (bonus > 0 ? $", then {bonus} bonus" : ""),
+                RankUp.ToMax => $"rank-up quest to {next}: no more dailies needed",
+                _ => "",
             };
-            rows.Add(new PlanRow(s, PlanTier.CraftGather, st.Done, st.Accepted, Take(open), c, lvl, 0, 0, (note + xpToo).TrimStart(' ', '·'),
-                DaysToMax: days, RankUpToday: rankUp != RankUp.None));
+            rows.Add(new PlanRow(s, PlanTier.CraftGather, st.Done, st.Accepted, take, c, lvl, 0, 0, (note + xpToo).TrimStart(' ', '·'),
+                DaysToMax: days, RankUpToday: today != RankUp.None));
         }
         rows = rows.Where(r => r.ToTake > 0 || r.Accepted > 0 || r.Done > 0 || r.RankUpToday).ToList();
 
@@ -243,8 +254,8 @@ public static class Planner
             .Select(s => (S: s, St: input.State(s.Id)))
             .Where(x => x.St is { Unlocked: false, Unlock: not null })
             .Select(x => (x.S, Step: x.St!.Unlock!,
-                Days: data.DaysToMax(x.S, 1, 0, data.RankRequired.GetValueOrDefault(1), 0),
-                Quests: data.QuestsToMax(x.S, 1, 0, data.RankRequired.GetValueOrDefault(1))))
+                Days: data.DaysToMax(x.S, data.StartRank(x.S.Id), 0, 0, 0),
+                Quests: data.QuestsToMax(x.S, data.StartRank(x.S.Id), 0, 0)))
             .OrderBy(x => x.Step.MainScenario ? 1 : 0)
             .ThenByDescending(x => x.Days ?? -1)
             .ThenByDescending(x => x.S.Expansion)
@@ -281,7 +292,7 @@ public static class Planner
         if (BarFull(st))
             return st.Rank + 1 >= s.MaxRank ? RankUp.ToMax : RankUp.Ready;
         // Reaching max rank from today's quests opens no bonus, so it's an ordinary day for planning.
-        return st.Rank + 1 < s.MaxRank && QuestsToFill(data, s, st) <= Open(st) ? RankUp.Today : RankUp.None;
+        return st.Rank + 1 < s.MaxRank && QuestsToFill(data, s, st) <= Open(st) + st.Accepted ? RankUp.Today : RankUp.None;
     }
 
     /// <summary>Daily quests until the bar is full at the current rank.</summary>

@@ -336,9 +336,22 @@ public sealed class SocietyData
     {
         if (!RepPerQuest.TryGetValue(society, out var pools) || pools.Count == 0)
             return 0;
-        var below = pools.Where(p => p.Key <= rank).Select(p => p.Value).ToList();
-        return below.Count > 0 ? below[^1] : pools.First().Value;
+        // Sorted by rank. Called for every simulated quest, so no LINQ.
+        int? first = null;
+        var rep = 0;
+        foreach (var (from, value) in pools)
+        {
+            first ??= value;
+            if (from > rank)
+                break;
+            rep = value;
+        }
+        return rep > 0 ? rep : first ?? 0;
     }
+
+    /// <summary>The rank a society's dailies start at (many begin at Friendly), for estimating one that isn't unlocked yet.</summary>
+    public int StartRank(uint society) =>
+        RepPerQuest.TryGetValue(society, out var pools) && pools.Count > 0 ? Math.Max(1, pools.Keys.First()) : 1;
 
     /// <summary>Daily quests still needed to reach max rank (rank-up quests not counted). Null when maxed, locked or unknown.</summary>
     public int? QuestsToMax(Society s, int rank, int reputation, int needed)
@@ -386,7 +399,9 @@ public sealed class SocietyData
         var rep = reputation;
         for (var guard = 0; guard < 1000 && rank < s.MaxRank; guard++)
         {
-            if (rep >= Need(rank) && Need(rank) > 0)
+            if (Need(rank) <= 0)
+                return null;
+            if (rep >= Need(rank))
             {
                 rank++;
                 rep = 0;
@@ -406,6 +421,8 @@ public sealed class SocietyData
             rep += gain;
             quota--;
         }
+        if (rank < s.MaxRank)
+            return null;
         // Count today if it was used at all (quota was available at the start).
         return days + (doneToday < QuestsPerSocietyPerDay * (1 + rankUpsToday) ? 1 : 0);
     }

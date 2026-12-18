@@ -55,6 +55,13 @@ public sealed class XpRecorder
     /// <summary>What happened to the last turn-in, for the XP tab.</summary>
     public string Status { get; private set; } = "No society quest turned in since the plugin loaded.";
 
+    /// <summary>Forgets the last class read and any turn-in still waiting, e.g. at logout.</summary>
+    public void Reset()
+    {
+        last = null;
+        pending = null;
+    }
+
     public List<XpSample> Update(SocietyData data, DateTime nowUtc, int expIndex, uint classJob, int level, int exp,
         int levelCap, IReadOnlyList<(ushort QuestId, uint Society)> justCompleted)
     {
@@ -137,6 +144,7 @@ public sealed class XpTable(SocietyData data, IReadOnlyList<XpSample> samples)
     private readonly Dictionary<uint, List<XpSample>> bySociety = samples.Where(x => x.Xp > 0)
         .GroupBy(x => x.Society).ToDictionary(g => g.Key, g => g.ToList());
     private readonly Dictionary<uint, (double Ratio, string From)?> nearestCache = new();
+    private readonly Dictionary<(uint Society, int Level), (int Xp, XpSource Source)> xpCache = new();
 
     /// <summary>The level the quest XP is computed at: the class level clamped to the society's band.</summary>
     public static int QuestLevelFor(Society s, int classLevel) =>
@@ -144,14 +152,22 @@ public sealed class XpTable(SocietyData data, IReadOnlyList<XpSample> samples)
 
     public (int Xp, XpSource Source) Xp(Society s, int classLevel)
     {
+        // The table is rebuilt whenever a turn-in is recorded, so a worked-out level stays right.
         var lvl = QuestLevelFor(s, classLevel);
+        if (!xpCache.TryGetValue((s.Id, lvl), out var known))
+            xpCache[(s.Id, lvl)] = known = ComputeXp(s, lvl);
+        return known;
+    }
+
+    private (int Xp, XpSource Source) ComputeXp(Society s, int lvl)
+    {
         var mine = bySociety.TryGetValue(s.Id, out var list) ? list : [];
 
         var exact = mine.Where(x => QuestLevelFor(s, x.ClassLevel) == lvl).Select(x => (double)x.Xp).ToList();
         if (exact.Count > 0)
             return ((int)Median(exact), XpSource.Recorded);
 
-        var estimate = data.EstimatedXp(s, classLevel);
+        var estimate = data.EstimatedXp(s, lvl);
         var ratios = mine.Where(x => x.Estimate > 0).Select(x => (double)x.Xp / x.Estimate).ToList();
         if (ratios.Count > 0 && estimate > 0)
             return ((int)Math.Round(estimate * Median(ratios)), XpSource.Calibrated);

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Dalamud.Game.Command;
 using Dalamud.Game.Gui.Dtr;
@@ -18,6 +19,7 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] internal static IFramework Framework { get; private set; } = null!;
     [PluginService] internal static ICondition Condition { get; private set; } = null!;
     [PluginService] internal static IDtrBar DtrBar { get; private set; } = null!;
+    [PluginService] internal static IChatGui Chat { get; private set; } = null!;
     [PluginService] internal static IPluginLog Log { get; private set; } = null!;
     [PluginService] internal static IDataManager DataManager { get; private set; } = null!;
     [PluginService] internal static IGameGui GameGui { get; private set; } = null!;
@@ -48,6 +50,9 @@ public sealed class Plugin : IDalamudPlugin
     private DateTime lastRead = DateTime.MinValue;
     private bool readFailed;
 
+    /// <summary>What the current plan was made from; a read that changes none of it keeps the plan.</summary>
+    private List<object?> planKey = new();
+
     public Plugin()
     {
         Config = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
@@ -63,7 +68,7 @@ public sealed class Plugin : IDalamudPlugin
 
         CommandManager.AddHandler(Command, new CommandInfo(OnCommand)
         {
-            HelpMessage = "Open Society Mammet. '/asq widget' shows or hides the widget.",
+            HelpMessage = "Open Society Mammet. '/asq widget' shows or hides the widget. '/asq xp' plans for leveling, '/asq rep' for reputation, '/asq mode' switches between them.",
         });
 
         dtrEntry = DtrBar.Get("Society Mammet");
@@ -78,6 +83,7 @@ public sealed class Plugin : IDalamudPlugin
     public void Dispose()
     {
         Framework.Update -= OnUpdate;
+        Travel.Dispose();
         PluginInterface.UiBuilder.Draw -= windows.Draw;
         PluginInterface.UiBuilder.OpenMainUi -= mainWindow.Toggle;
         PluginInterface.UiBuilder.OpenConfigUi -= mainWindow.OpenSettings;
@@ -91,6 +97,13 @@ public sealed class Plugin : IDalamudPlugin
         if (!ClientState.IsLoggedIn)
         {
             dtrEntry.Shown = false;
+            if (State.Valid || Plan != null)
+            {
+                // Don't leave the last character's plan on screen, or their XP as the next one's starting point.
+                State.Invalidate();
+                Recorder.Reset();
+                ClearPlan();
+            }
             return;
         }
 
@@ -106,8 +119,15 @@ public sealed class Plugin : IDalamudPlugin
             {
                 CountRankUps();
                 RecordXp(now);
-                Plan = Planner.Build(Data, State.PlanInput(Config.FillWithCombat, Xp, Config.Mode));
+                var key = PlanKey();
+                if (Plan == null || !key.SequenceEqual(planKey))
+                {
+                    Plan = Planner.Build(Data, State.PlanInput(Config.FillWithCombat, Xp, Config.Mode));
+                    planKey = key;
+                }
             }
+            else
+                ClearPlan();
             readFailed = false;
         }
         catch (Exception e)
@@ -127,6 +147,24 @@ public sealed class Plugin : IDalamudPlugin
                 + (taken > 0 ? $", {taken} quest{(taken == 1 ? "" : "s")} in your journal" : "")
                 + $"\nReset in {Fmt.Until(now, State.NextResetUtc)}";
         }
+    }
+
+    private void ClearPlan()
+    {
+        Plan = null;
+        planKey.Clear();
+    }
+
+    /// <summary>Everything Planner.Build reads that can change, so it only runs when the answer could be different.</summary>
+    private List<object?> PlanKey()
+    {
+        var key = new List<object?> { State.ContentId, State.Allowances, State.LevelCap, Config.FillWithCombat, Config.Mode, Xp };
+        foreach (var s in Data.Societies)
+            if (State[s.Id] is { } st)
+                key.Add((st.Rank, st.Reputation, st.Needed, st.Accepted, st.Done, st.RankUpsToday, st.Unlock));
+        foreach (var c in Data.CombatClasses.Concat(Data.Crafters).Concat(Data.Gatherers))
+            key.Add((State.ClassLevels.GetValueOrDefault(c.ExpArrayIndex), State.ClassExp.GetValueOrDefault(c.ExpArrayIndex)));
+        return key;
     }
 
     /// <summary>
@@ -194,7 +232,7 @@ public sealed class Plugin : IDalamudPlugin
     {
         if (Plan == null || !Data.ExpArrayIndex.TryGetValue(State.CurrentClassJob, out var current))
             return null;
-        var next = Plan.Rows.FirstOrDefault(r => !r.Finished && r.Class != null);
+        var next = Plan.Rows.FirstOrDefault(r => r.Left > 0 && r.Class != null);
         return next != null && next.Class!.ExpArrayIndex != current ? next : null;
     }
 
@@ -222,6 +260,11 @@ public sealed class Plugin : IDalamudPlugin
         {
             SetMode(a == "mode" ? (Config.Mode == PlanMode.Leveling ? PlanMode.Reputation : PlanMode.Leveling)
                 : a.StartsWith("rep") ? PlanMode.Reputation : PlanMode.Leveling);
+            return;
+        }
+        if (a.Length > 0)
+        {
+            Chat.PrintError($"Society Mammet: unknown option '{a}'. Use /asq, /asq widget, /asq xp, /asq rep or /asq mode.");
             return;
         }
         mainWindow.Toggle();

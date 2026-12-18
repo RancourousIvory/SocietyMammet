@@ -1,8 +1,8 @@
 {
   "Author": "RancourousIvory",
   "Name": "Society Mammet",
-  "Punchline": "Your allied society dailies in a small widget.",
-  "Description": "Shows allied society quest allowances, the time to the daily reset, and each society's rank, reputation and quests done today, read from the game.",
+  "Punchline": "Plans your allied society dailies: which to do, in what order, on which class.",
+  "Description": "Shows allied society quest allowances, the time to the daily reset, and each society's rank, reputation and quests done today. Plans today's allowances for leveling or for reputation, and picks a class for each society. Click a society to flag its quest-giver on the map. Optionally (off by default), a click also switches to the planned class's gearset and teleports to the nearest aetheryte. English game clients only for now.",
   "ApplicableVersion": "any",
   "RepoUrl": "https://github.com/RancourousIvory/SocietyMammet",
   "Tags": ["allied society", "beast tribe", "daily", "reputation"]

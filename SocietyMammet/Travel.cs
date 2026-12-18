@@ -2,10 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
+using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Utility;
+using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.Game.UI;
 using FFXIVClientStructs.FFXIV.Client.UI.Misc;
 using Lumina.Excel.Sheets;
+using Map = Lumina.Excel.Sheets.Map;
 
 namespace SocietyMammet;
 
@@ -13,8 +16,31 @@ namespace SocietyMammet;
 /// Clicking a society in the plan: switch to the planned class's gearset, teleport to the aetheryte nearest the
 /// quest-giver, and flag the quest-giver on the map.
 /// </summary>
-public sealed unsafe class Travel(Plugin plugin)
+public sealed unsafe class Travel(Plugin plugin) : IDisposable
 {
+    /// <summary>The Teleport action, asked whether it can be used before a teleport starts.</summary>
+    private const uint TeleportAction = 5;
+
+    /// <summary>States in which a click only flags the map: no gearset change, no teleport.</summary>
+    private static readonly ConditionFlag[] Busy =
+    [
+        ConditionFlag.InCombat, ConditionFlag.Casting, ConditionFlag.Casting87, ConditionFlag.Unconscious,
+        ConditionFlag.BoundByDuty, ConditionFlag.BoundByDuty56, ConditionFlag.BoundByDuty95,
+        ConditionFlag.BetweenAreas, ConditionFlag.BetweenAreas51,
+        ConditionFlag.Occupied, ConditionFlag.Occupied30, ConditionFlag.Occupied33, ConditionFlag.Occupied38, ConditionFlag.Occupied39,
+        ConditionFlag.OccupiedInEvent, ConditionFlag.OccupiedInQuestEvent, ConditionFlag.OccupiedInCutSceneEvent,
+        ConditionFlag.OccupiedSummoningBell, ConditionFlag.WatchingCutscene, ConditionFlag.WatchingCutscene78,
+        ConditionFlag.Crafting, ConditionFlag.Gathering, ConditionFlag.Fishing, ConditionFlag.TradeOpen,
+    ];
+
+    private bool disposed;
+    private bool errorLogged;
+
+    /// <summary>Drops a teleport that is still waiting for its gearset change.</summary>
+    public void Dispose() => disposed = true;
+
+    private bool CanTravel => !disposed && Plugin.ClientState.IsLoggedIn && !Busy.Any(f => Plugin.Condition[f]);
+
     private Aetherytes? aetherytes;
 
     public AetheryteSpot? Nearest(MapSpot s) =>
@@ -48,6 +74,27 @@ public sealed unsafe class Travel(Plugin plugin)
     /// <summary>What a click on this row does, for the tooltip.</summary>
     public string Describe(PlanRow r)
     {
+        try
+        {
+            return CanTravel ? DescribeSteps(r) : "Click: flag on the map (no travel while you're busy)";
+        }
+        catch (Exception e)
+        {
+            LogOnce(e);
+            return "Click: flag on the map";
+        }
+    }
+
+    // Runs while a table is being drawn, every hovered frame: an exception must not escape or fill the log.
+    private void LogOnce(Exception e)
+    {
+        if (!errorLogged)
+            Plugin.Log.Error(e, "Click-to-travel failed");
+        errorLogged = true;
+    }
+
+    private string DescribeSteps(PlanRow r)
+    {
         var parts = new List<string>();
         if (r.Class != null && plugin.State.CurrentExpIndex != r.Class.ExpArrayIndex)
             parts.Add(GearsetFor(r.Class) is { } g ? $"switch to {r.Class.Abbreviation} (gearset {g + 1})" : $"no gearset for {r.Class.Abbreviation}");
@@ -66,7 +113,7 @@ public sealed unsafe class Travel(Plugin plugin)
     {
         if (Plugin.ClientState.TerritoryType != s.Territory || Plugin.ObjectTable.LocalPlayer is not { } me)
             return true;
-        if (Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Map>().GetRowOrDefault(s.Map) is not { } map)
+        if (Plugin.DataManager.GetExcelSheet<Map>().GetRowOrDefault(s.Map) is not { } map)
             return true;
         var here = MapUtil.WorldToMap(new Vector2(me.Position.X, me.Position.Z), map);
         return Dist(here.X, here.Y, s.X, s.Y) > Dist(a.X, a.Y, s.X, s.Y);
@@ -75,16 +122,33 @@ public sealed unsafe class Travel(Plugin plugin)
     /// <summary>Switch gearset, teleport, flag. A step that can't happen is skipped (logged, no chat message).</summary>
     public void Go(PlanRow r)
     {
-        var s = Target(r);
-        plugin.Flag(s);
+        try
+        {
+            plugin.Flag(Target(r));
+            if (CanTravel)
+                Move(r);
+        }
+        catch (Exception e)
+        {
+            LogOnce(e);
+        }
+    }
 
+    private void Move(PlanRow r)
+    {
+        var s = Target(r);
         var switched = false;
         if (r.Class != null && plugin.State.CurrentExpIndex != r.Class.ExpArrayIndex && GearsetFor(r.Class) is { } g)
         {
             var module = RaptureGearsetModule.Instance();
             if (module != null)
             {
-                module->EquipGearset(g);
+                if (module->EquipGearset(g) != 0)
+                {
+                    // Still on the wrong class: don't pay for a teleport as well.
+                    Plugin.Log.Information($"Society Mammet: couldn't switch to gearset {g + 1}, so no teleport");
+                    return;
+                }
                 switched = true;
             }
         }
@@ -98,8 +162,14 @@ public sealed unsafe class Travel(Plugin plugin)
             Teleport(a);
     }
 
-    private static void Teleport(AetheryteSpot a)
+    private void Teleport(AetheryteSpot a)
     {
+        // Checked again: this can run a moment after the click, when a fight or a zone change may have started.
+        if (!CanTravel || ActionManager.Instance() is var actions && (actions == null || actions->GetActionStatus(ActionType.Action, TeleportAction) != 0))
+        {
+            Plugin.Log.Information($"Society Mammet: can't teleport to {a.Name} right now");
+            return;
+        }
         var entry = Plugin.AetheryteList.FirstOrDefault(e => e.AetheryteId == a.Id);
         if (entry == null)
         {

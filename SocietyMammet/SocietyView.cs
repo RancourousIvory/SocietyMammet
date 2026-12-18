@@ -55,7 +55,7 @@ public static class SocietyView
                     : s.PoolLevels.Values.Distinct().Count() > 1 ? $"Lv {s.QuestLevelAt(st.Rank)} at your rank (" + string.Join(" / ", s.PoolLevels.OrderBy(p => p.Key).Select(p => $"{plugin.Data.RankName(p.Key)} {p.Value}")) + ")"
                     : $"Lv {s.QuestLevel}";
                 ImGui.SetTooltip($"{s.Name}: {s.KindName} quests, {band}, max rank {plugin.Data.RankName(s.MaxRank)}\n{where}");
-                if (s.HasLocation && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+                if (s.HasLocation && Clicks.Clicked(ImGuiMouseButton.Left))
                     plugin.FlagSociety(s);
             }
 

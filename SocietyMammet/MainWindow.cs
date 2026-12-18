@@ -32,7 +32,10 @@ public sealed class MainWindow : ThemedWindow
     {
         if (!plugin.State.Valid)
         {
+            openSettings = false;
             ImGui.TextColored(Widget.Grey, "Log in to a character to see allied societies.");
+            ImGui.Separator();
+            DrawSettings();
             return;
         }
 
@@ -230,9 +233,10 @@ public sealed class MainWindow : ThemedWindow
         changed |= ImGui.Checkbox("List societies not unlocked yet", ref c.ShowLocked);
         changed |= ImGui.Checkbox("List crafting/gathering societies already at max rank", ref c.ShowFinished);
         changed |= ImGui.Checkbox("Server info bar entry", ref c.ShowServerInfoBar);
-        changed |= ImGui.Checkbox("Click a planned society: switch gearset and teleport to the nearest aetheryte", ref c.ClickToTravel);
+        changed |= ImGui.Checkbox("Click a planned society to switch gearset and teleport to the nearest aetheryte", ref c.ClickToTravel);
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Also flags the quest-giver. Off: a click only flags the map. Right-click always flags only.");
+            ImGui.SetTooltip("Off by default. Teleporting costs gil as usual. Does nothing in combat, in duties or while you're occupied.\n"
+                + "Also flags the quest-giver. Off: a click only flags the map. Right-click always flags only.");
         changed |= ImGui.Checkbox("Widget: also list every society", ref c.WidgetShowAll);
         changed |= ImGui.Checkbox("Leveling: spend leftover allowances on combat societies that give no XP", ref c.FillWithCombat);
         if (changed)

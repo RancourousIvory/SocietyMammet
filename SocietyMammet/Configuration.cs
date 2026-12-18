@@ -37,8 +37,8 @@ public class Configuration : IPluginConfiguration
 
     public bool ShowServerInfoBar = true;
 
-    /// <summary>Clicking a society in the plan switches to its class's gearset and teleports to the nearest aetheryte (off: flag only).</summary>
-    public bool ClickToTravel = true;
+    /// <summary>Clicking a society in the plan switches to its class's gearset and teleports to the nearest aetheryte (off, the default: flag only).</summary>
+    public bool ClickToTravel = false;
 
     /// <summary>Leveling (XP societies first) or Reputation (every society to max rank, all done on the earliest day: most days left first).</summary>
     public PlanMode Mode = PlanMode.Leveling;

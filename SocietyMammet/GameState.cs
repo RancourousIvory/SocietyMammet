@@ -10,8 +10,8 @@ namespace SocietyMammet;
 public readonly record struct DailyEntry(ushort QuestId, byte Flags, bool Completed, uint Society);
 
 /// <summary>
-/// Read-only snapshot of the character's allied society state, refreshed about once a second.
-/// Everything comes from QuestManager and PlayerState; nothing is sent to the server.
+/// Snapshot of the character's allied society state, refreshed about once a second.
+/// Everything comes from QuestManager and PlayerState; reading sends nothing to the server (see Travel for what a click can do).
 /// </summary>
 public sealed unsafe class GameState
 {
@@ -47,6 +47,14 @@ public sealed unsafe class GameState
 
     /// <summary>Daily reset: 15:00 UTC.</summary>
     public DateTime NextResetUtc { get; private set; }
+
+    /// <summary>Logged out: nothing here belongs to anyone until the next read.</summary>
+    public void Invalidate()
+    {
+        Valid = false;
+        openBefore.Clear();
+        JustCompleted.Clear();
+    }
 
     public void Read(SocietyData data, DateTime nowUtc)
     {

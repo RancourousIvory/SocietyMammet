@@ -65,14 +65,14 @@ public static class PlanView
                     : s.HasLocation ? $"\n{s.Issuer}, {s.Place} ({s.X:0.0}, {s.Y:0.0})\n{click}" : "";
                 var rank = st == null ? "" : $"\n{plugin.Data.RankName(st.Rank)}" + (st.Rank < s.MaxRank && st.Needed > 0 ? $" {st.Reputation}/{st.Needed}" : "");
                 ImGui.SetTooltip($"{s.Name} ({s.ExpansionName}, {s.KindName})" + rank + (r.Note.Length > 0 ? $"\n{r.Note}" : "") + where);
-                if (spot.Valid && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+                if (spot.Valid && Clicks.Clicked(ImGuiMouseButton.Left))
                 {
                     if (travel)
                         plugin.Travel.Go(r);
                     else
                         plugin.Flag(spot);
                 }
-                else if (spot.Valid && ImGui.IsMouseClicked(ImGuiMouseButton.Right))
+                else if (spot.Valid && Clicks.Clicked(ImGuiMouseButton.Right))
                     plugin.Flag(spot);
             }
 
