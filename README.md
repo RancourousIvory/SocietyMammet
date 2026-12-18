@@ -66,12 +66,12 @@ English game clients only, for now. Want another language? [Open an issue](https
 
 ## Install
 
-Society Mammet isn't in the official Dalamud plugin list. Add its custom repository instead:
+Society Mammet isn't in the official Dalamud plugin list. Add the Mammet plugins repository, which covers all the Mammet plugins, instead:
 
 1. In game, type `/xlsettings` and open the **Experimental** tab.
 2. Under **Custom Plugin Repositories**, paste this URL into an empty row, click **+**, tick **Enabled**, and **Save**:
    ```
-   https://raw.githubusercontent.com/RancourousIvory/SocietyMammet/main/repo.json
+   https://raw.githubusercontent.com/RancourousIvory/MammetPlugins/main/repo.json
    ```
 3. Type `/xlplugins`, search for **Society Mammet** and install it. Updates arrive through the plugin installer like any other plugin.
 
