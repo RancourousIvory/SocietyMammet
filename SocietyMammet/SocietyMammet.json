@@ -1,0 +1,9 @@
+{
+  "Author": "RancourousIvory",
+  "Name": "Society Mammet",
+  "Punchline": "Your allied society dailies in a small widget.",
+  "Description": "Shows allied society quest allowances, the time to the daily reset, and each society's rank, reputation and quests done today, read from the game.",
+  "ApplicableVersion": "any",
+  "RepoUrl": "https://github.com/RancourousIvory/SocietyMammet",
+  "Tags": ["allied society", "beast tribe", "daily", "reputation"]
+}

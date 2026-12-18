@@ -1,0 +1,389 @@
+using System.IO;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Lumina;
+using Lumina.Excel;
+using SocietyMammet;
+
+// Usage: SocietyHarness [sqpack dir]
+// Prints the society table Society Mammet builds from the game data, so it can be checked against the wiki.
+var sqpack = args.Length > 0 ? args[0] : @"C:\Program Files (x86)\SquareEnix\FINAL FANTASY XIV - A Realm Reborn\game\sqpack";
+var data = new SocietyData(new LuminaSheets(new GameData(sqpack)));
+
+Console.WriteLine($"{data.Societies.Count} societies, {data.QuestToSociety.Count} daily quests");
+foreach (var s in data.Societies)
+{
+    var band = s.LevelMax > 0 ? $"Lv {s.QuestLevel}-{s.LevelMax}" : $"Lv {s.QuestLevel}";
+    Console.WriteLine($"  {s.Id,2} {s.Name,-11} {s.ExpansionName,-20} {s.KindName,-18} {band,-10} xF {s.ExpFactor,3}  max {data.RankName(s.MaxRank),-10} {s.Issuer}, {s.Place} ({s.X:0.0}, {s.Y:0.0})");
+}
+Console.WriteLine("Ranks: " + string.Join(", ", data.RankNames.Select(r => $"{r.Key} {r.Value}")));
+Console.WriteLine($"Combat classes ({data.CombatClasses.Count}): " + string.Join(" ", data.CombatClasses.Select(c => $"{c.Abbreviation}[{c.ExpArrayIndex}]")));
+foreach (var g in data.CombatClasses.GroupBy(c => c.Role).OrderBy(g => g.Key))
+    Console.WriteLine($"  {g.Key,-14} {string.Join(" ", g.Select(c => c.Abbreviation))}");
+
+
+// Estimated XP per quest at both ends of each XP band.
+Console.WriteLine();
+Console.WriteLine("Estimated XP per quest (ScaledQuestXP x QuestExpModifier x ExpFactor / 100):");
+foreach (var s in data.Societies.Where(s => s.Kind == SocietyKind.Combat && s.LevelMax > 0))
+    Console.WriteLine($"  {s.Name,-11} Lv {s.QuestLevel}: {data.EstimatedXp(s, s.QuestLevel),8:N0} ({data.XpShare(s, s.QuestLevel):P1})   Lv {s.LevelMax}: {data.EstimatedXp(s, s.LevelMax),8:N0} ({data.XpShare(s, s.LevelMax):P1})");
+
+// Made-up characters. Levels by class abbreviation; anything not listed is at 100.
+void Scenario(string title, int allowances, Dictionary<string, int> levels, Func<Society, SocietyState> state)
+{
+    var all = data.CombatClasses.Concat(data.Crafters).Concat(data.Gatherers).ToList();
+    int LevelOf(int idx) => all.Where(c => c.ExpArrayIndex == idx).Select(c => levels.TryGetValue(c.Abbreviation, out var l) ? l : 100).FirstOrDefault(100);
+    var states = data.Societies.ToDictionary(s => s.Id, state);
+    var plan = Planner.Build(data, new PlanInput(allowances, id => states.GetValueOrDefault(id), LevelOf, 100));
+    Console.WriteLine();
+    Console.WriteLine($"== {title} ({allowances} allowances; levels: {string.Join(", ", levels.Select(l => $"{l.Key} {l.Value}"))}, rest 100)");
+    foreach (var r in plan.Rows)
+        Console.WriteLine($"  {r.Tier,-11} {r.Society.Name,-11} done {r.Done} journal {r.Accepted} take {r.ToTake}  {(r.Class != null ? $"as {r.Class.Abbreviation} {r.ClassLevel}" : "any combat"),-14} {(r.Tier == PlanTier.Xp ? $"~{r.XpShare:P1}, Lv {r.BandExitLevel} in {r.DaysOutOfBand} days" : "")} {r.Note}");
+    Console.WriteLine($"  unplanned allowances: {plan.Unplanned}");
+    foreach (var b in plan.Blocked) Console.WriteLine($"  skipped: {b.Society.Name}: {b.Note}");
+}
+
+SocietyState Maxed(Society s) => new() { Rank = s.MaxRank };
+SocietyState Ranking(Society s) => new() { Rank = Math.Min(5, s.MaxRank), Reputation = 300, Needed = 990 };
+
+Scenario("Three combat classes in XP bands, all societies maxed except DT crafting/gathering", 12,
+    new() { ["DRG"] = 82, ["SMN/SCH"] = 74, ["WHM"] = 91 },
+    s => s.Expansion == 5 && s.Kind != SocietyKind.Combat ? Ranking(s) : Maxed(s));
+
+Scenario("No combat class in any band: fill with crafting/gathering, newest expansion first", 12,
+    new() { ["MIN"] = 92, ["BTN"] = 88, ["FSH"] = 85 },
+    s => s.Expansion >= 4 ? Ranking(s) : Maxed(s));
+
+Scenario("Mid-day: Pixies 2 turned in + 1 in journal, 8 allowances left, Lv 90 gatherers missing", 8,
+    new() { ["SMN/SCH"] = 74, ["MIN"] = 80, ["BTN"] = 80, ["FSH"] = 80 },
+    s => s.Name == "Pixies" ? new SocietyState { Rank = 8, Done = 2, Accepted = 1 } : s.Expansion >= 4 ? Ranking(s) : Maxed(s));
+
+Scenario("Two classes in one band: the higher one gets it", 12,
+    new() { ["DRG"] = 81, ["BRD"] = 87, ["WHM"] = 72 },
+    Maxed);
+
+Scenario("Role first: caster BLM 81 beats PLD 88 and WHM 86; tank alone in the 70s still gets Pixies", 12,
+    new() { ["PLD"] = 88, ["WHM"] = 86, ["BLM"] = 81, ["WAR"] = 75 },
+    Maxed);
+
+Scenario("More XP societies than allowances: highest level first, the 50s lose out", 12,
+    new() { ["PLD"] = 50, ["WAR"] = 60, ["DRG"] = 70, ["BRD"] = 80, ["WHM"] = 90 },
+    Maxed);
+
+Scenario("Everything maxed, all classes 100: only combat societies for currency", 12,
+    new(), Maxed);
+
+Scenario("SAM 64 with Kojin, Ananta, Vanu Vanu and Vath ranking up: reputation tier, not XP", 12,
+    new() { ["SAM"] = 64, ["SMN/SCH"] = 74 },
+    s => s.Name is "Kojin" or "Ananta" or "Vanu Vanu" or "Vath" ? Ranking(s) : Maxed(s));
+
+
+// XP recorder: feed it reads one second apart, as the plugin does.
+Console.WriteLine();
+Console.WriteLine("== XP recorder");
+var arka = data.Societies.First(s => s.Name == "Arkasodara");
+var drg = data.CombatClasses.First(c => c.Abbreviation == "DRG");
+var smn = data.CombatClasses.First(c => c.Abbreviation == "SMN/SCH");
+var t0 = new DateTime(2026, 11, 22, 18, 0, 0, DateTimeKind.Utc);
+int fails = 0;
+void Expect(string what, bool ok) { Console.WriteLine($"  {(ok ? "ok  " : "FAIL")} {what}"); if (!ok) fails++; }
+(ushort, uint)[] Done(Society s) => [((ushort)data.QuestToSociety.First(q => q.Value == s.Id).Key, s.Id)];
+
+{   // XP lands one read after the quest flag.
+    var r = new XpRecorder();
+    r.Update(data, t0, drg.ExpArrayIndex, drg.ClassJobId, 82, 1_000_000, 100, []);
+    var a = r.Update(data, t0.AddSeconds(1), drg.ExpArrayIndex, drg.ClassJobId, 82, 1_000_000, 100, Done(arka));
+    var b = r.Update(data, t0.AddSeconds(2), drg.ExpArrayIndex, drg.ClassJobId, 82, 1_190_000, 100, []);
+    Expect($"late XP: nothing at the flag, 190,000 a read later ({r.Status})", a.Count == 0 && b.Count == 1 && b[0].Xp == 190_000 && b[0].ClassLevel == 82);
+}
+{   // Level-up during the turn-in: 10,000 to finish 79, then 47,000 into 80.
+    var pix = data.Societies.First(s => s.Name == "Pixies");
+    var r = new XpRecorder();
+    r.Update(data, t0, smn.ExpArrayIndex, smn.ClassJobId, 79, data.ExpToNext(79) - 10_000, 100, []);
+    var a = r.Update(data, t0.AddSeconds(1), smn.ExpArrayIndex, smn.ClassJobId, 80, 47_000, 100, Done(pix));
+    Expect($"level-up counted: {(a.Count > 0 ? a[0].Xp : 0):N0} = 57,000 at Lv 79", a.Count == 1 && a[0].Xp == 57_000 && a[0].ClassLevel == 79);
+}
+{   // Switching class before the XP shows up: dropped, not misattributed.
+    var r = new XpRecorder();
+    r.Update(data, t0, drg.ExpArrayIndex, drg.ClassJobId, 82, 1_000_000, 100, []);
+    r.Update(data, t0.AddSeconds(1), drg.ExpArrayIndex, drg.ClassJobId, 82, 1_000_000, 100, Done(arka));
+    var a = r.Update(data, t0.AddSeconds(2), smn.ExpArrayIndex, smn.ClassJobId, 74, 500_000, 100, []);
+    Expect($"class change drops it ({r.Status})", a.Count == 0 && r.Status.Contains("class changed"));
+}
+{   // No XP within the wait: dropped; the next turn-in still records from a fresh snapshot.
+    var r = new XpRecorder();
+    r.Update(data, t0, drg.ExpArrayIndex, drg.ClassJobId, 82, 1_000_000, 100, []);
+    r.Update(data, t0.AddSeconds(1), drg.ExpArrayIndex, drg.ClassJobId, 82, 1_000_000, 100, Done(arka));
+    r.Update(data, t0.AddSeconds(7), drg.ExpArrayIndex, drg.ClassJobId, 82, 1_000_000, 100, []);
+    var timedOut = r.Status.Contains("no XP");
+    r.Update(data, t0.AddSeconds(8), drg.ExpArrayIndex, drg.ClassJobId, 82, 1_000_000, 100, Done(arka));
+    var a = r.Update(data, t0.AddSeconds(9), drg.ExpArrayIndex, drg.ClassJobId, 82, 1_150_000, 100, []);
+    Expect("timeout drops it, next turn-in records", timedOut && a.Count == 1 && a[0].Xp == 150_000);
+}
+{   // At the level cap there's nothing to measure.
+    var r = new XpRecorder();
+    r.Update(data, t0, drg.ExpArrayIndex, drg.ClassJobId, 100, 0, 100, []);
+    var a = r.Update(data, t0.AddSeconds(1), drg.ExpArrayIndex, drg.ClassJobId, 100, 0, 100, Done(arka));
+    Expect("level cap: not recorded", a.Count == 0 && r.Status.Contains("cap"));
+}
+
+// Low-XP combat societies plan like crafting/gathering.
+Console.WriteLine("== Reputation-only combat societies");
+{
+    var states = data.Societies.ToDictionary(s => s.Id, s => s.Name is "Kojin" or "Vath" ? Ranking(s) : Maxed(s));
+    var plan = Planner.Build(data, new PlanInput(12, id => states.GetValueOrDefault(id), _ => 64, 100));
+    var kojin = plan.Rows.FirstOrDefault(r => r.Society.Name == "Kojin");
+    Expect("low-XP combat society goes to the reputation tier with days to max",
+        kojin is { Tier: PlanTier.CraftGather, DaysToMax: > 0 } && plan.Rows.All(r => r.Tier != PlanTier.Xp || r.Society.GivesXp));
+    Expect("maxed low-XP combat societies aren't planned at all", plan.Rows.All(r => r.Society.Name is not ("Ananta" or "Vanu Vanu" or "Amalj'aa")));
+    Expect("XP societies are exactly Pixies, Arkasodara, Pelupelu",
+        string.Join(",", data.Societies.Where(s => s.GivesXp).Select(s => s.Name).OrderBy(n => n)) == "Arkasodara,Pelupelu,Pixies");
+}
+
+// Role order for the XP class pick.
+Console.WriteLine("== XP class by role");
+{
+    var lv = new Dictionary<string, int> { ["PLD"] = 88, ["WHM"] = 86, ["DRG"] = 89, ["MCH"] = 82, ["BLM"] = 81, ["RDM"] = 80, ["WAR"] = 75, ["SMN/SCH"] = 100 };
+    var all = data.CombatClasses.ToList();
+    int LevelOf(int idx) => all.Where(c => c.ExpArrayIndex == idx).Select(c => lv.TryGetValue(c.Abbreviation, out var l) ? l : 100).FirstOrDefault(100);
+    PlanRow? Row(Dictionary<string, int> levels, string society)
+    {
+        lv = levels;
+        var plan = Planner.Build(data, new PlanInput(12, id => Maxed(data.ById[id]), LevelOf, 100));
+        return plan.Rows.FirstOrDefault(r => r.Society.Name == society && r.Tier == PlanTier.Xp);
+    }
+    var baseLv = new Dictionary<string, int>(lv);
+    Expect($"casters first, highest caster: {Row(baseLv, "Arkasodara")?.Class?.Abbreviation}", Row(baseLv, "Arkasodara")?.Class?.Abbreviation == "BLM");
+    var noCaster = new Dictionary<string, int>(baseLv) { ["BLM"] = 100, ["RDM"] = 100 };
+    Expect($"no caster: physical ranged: {Row(noCaster, "Arkasodara")?.Class?.Abbreviation}", Row(noCaster, "Arkasodara")?.Class?.Abbreviation == "MCH");
+    var melee = new Dictionary<string, int>(noCaster) { ["MCH"] = 100 };
+    Expect($"then melee: {Row(melee, "Arkasodara")?.Class?.Abbreviation}", Row(melee, "Arkasodara")?.Class?.Abbreviation == "DRG");
+    var healer = new Dictionary<string, int>(melee) { ["DRG"] = 100 };
+    Expect($"then healer over tank: {Row(healer, "Arkasodara")?.Class?.Abbreviation}", Row(healer, "Arkasodara")?.Class?.Abbreviation == "WHM");
+    Expect($"tank when it's the only one: {Row(healer, "Pixies")?.Class?.Abbreviation}", Row(healer, "Pixies")?.Class?.Abbreviation == "WAR");
+    Expect("SMN/SCH counts as a caster", data.CombatClasses.First(c => c.Abbreviation == "SMN/SCH").Role == CombatRole.MagicalRanged);
+}
+
+// Reputation mode: every society below max rank, most days left first.
+Console.WriteLine("== Reputation mode");
+{
+    var rng = new Random(7);
+    var states = data.Societies.ToDictionary(s => s.Id, s => s.Name switch
+    {
+        "Pelupelu" or "Kojin" => Maxed(s),
+        "Yok Huy" => new SocietyState { Rank = 3, Reputation = 0, Needed = 510 },
+        "Pixies" => new SocietyState { Rank = 7, Reputation = 1700, Needed = 1730 },
+        _ => new SocietyState { Rank = Math.Min(s.MaxRank - 1, 1 + rng.Next(6)), Reputation = 100, Needed = 0 },
+    });
+    var lv = new Dictionary<string, int> { ["BLM"] = 75, ["DRG"] = 79 };
+    var all = data.CombatClasses.Concat(data.Crafters).Concat(data.Gatherers).ToList();
+    int LevelOf(int idx) => all.Where(c => c.ExpArrayIndex == idx).Select(c => lv.TryGetValue(c.Abbreviation, out var l) ? l : 100).FirstOrDefault(100);
+    var plan = Planner.Build(data, new PlanInput(12, id => states.GetValueOrDefault(id), LevelOf, 100, Mode: PlanMode.Reputation));
+    Console.WriteLine($"  {plan.SocietiesLeft} below max, all done in ~{plan.AllMaxDays} days");
+    foreach (var r in plan.Rows)
+        Console.WriteLine($"  {r.Society.Name,-11} take {r.ToTake}  {(r.Class != null ? $"as {r.Class.Abbreviation} {r.ClassLevel}" : ""),-14} {r.DaysToMax} days {r.Note}");
+    foreach (var b in plan.Blocked) Console.WriteLine($"  skipped: {b.Society.Name}: {b.Note}");
+    Expect("4 societies x 3 = 12 allowances", plan.Rows.Count == 4 && plan.Rows.Sum(r => r.ToTake) == 12 && plan.Unplanned == 0);
+    Expect("most days left first", plan.Rows.Zip(plan.Rows.Skip(1)).All(p => (p.First.DaysToMax ?? 0) >= (p.Second.DaysToMax ?? 0)));
+    var leftDays = data.Societies.Where(s => states[s.Id].Rank < s.MaxRank).Select(s => data.DaysToMax(s, states[s.Id].Rank, states[s.Id].Reputation, states[s.Id].Needed, 0) ?? 0).ToList();
+    Expect($"planned rows are the {plan.Rows.Count} longest", plan.Rows.Min(r => r.DaysToMax) >= leftDays.OrderByDescending(d => d).ElementAt(3));
+    Expect("maxed societies (Pelupelu, Kojin) not planned", plan.Rows.Concat(plan.Blocked).All(r => r.Society.Name is not ("Pelupelu" or "Kojin")));
+    Expect("all-done estimate >= longest society", plan.AllMaxDays >= leftDays.Max());
+    var px = data.Societies.First(s => s.Name == "Pixies");
+    var one = Planner.Build(data, new PlanInput(12, id => id == px.Id ? new SocietyState { Rank = 5, Reputation = 0, Needed = 990 } : Maxed(data.ById[id]), LevelOf, 100, Mode: PlanMode.Reputation));
+    Expect($"combat society takes a class that also gets XP: {one.Rows.FirstOrDefault()?.Class?.Abbreviation} {one.Rows.FirstOrDefault()?.Note}",
+        one.Rows.FirstOrDefault() is { Class.Abbreviation: "BLM", Note: "XP too" });
+    Expect($"one society left: all done = its days ({one.AllMaxDays} vs {one.Rows[0].DaysToMax})", one.AllMaxDays == one.Rows[0].DaysToMax);
+    var allMax = Planner.Build(data, new PlanInput(12, id => Maxed(data.ById[id]), LevelOf, 100, Mode: PlanMode.Reputation));
+    Expect("everything maxed: nothing planned, 0 left", allMax.Rows.Count == 0 && allMax.SocietiesLeft == 0 && allMax.AllMaxDays == null);
+}
+
+// Rank-up days in Reputation mode: 6 quests (3, rank-up quest, 3 bonus), planned first; none for the rank-up to max.
+Console.WriteLine("== Rank-up days (Reputation mode)");
+{
+    var names = new[] { "Dwarves", "Qitari", "Omicrons", "Loporrits", "Mamool Ja", "Yok Huy", "Namazu" };
+    var states = data.Societies.ToDictionary(s => s.Id, s => s.Name switch
+    {
+        "Dwarves" => new SocietyState { Rank = 5, Reputation = 900, Needed = 990 },   // 2 quests fill the bar today
+        "Qitari" => new SocietyState { Rank = 5, Reputation = 990, Needed = 990 },    // bar full: rank-up quest ready
+        "Omicrons" => new SocietyState { Rank = 7, Reputation = 1730, Needed = 1730 }, // rank-up to Bloodsworn: no bonus
+        "Loporrits" or "Mamool Ja" or "Yok Huy" or "Namazu" => new SocietyState { Rank = 3, Reputation = 0, Needed = 510 },
+        _ => Maxed(s),
+    });
+    var plan = Planner.Build(data, new PlanInput(12, id => states.GetValueOrDefault(id), _ => 100, 100, Mode: PlanMode.Reputation));
+    foreach (var r in plan.Rows)
+        Console.WriteLine($"  {r.Society.Name,-11} take {r.ToTake}  {r.DaysToMax} days  {r.Note}");
+    PlanRow R(string n) => plan.Rows.First(r => r.Society.Name == n);
+    Expect("bar full goes first, 6 quests", plan.Rows[0].Society.Name == "Qitari" && R("Qitari").ToTake == 6 && R("Qitari").RankUpToday);
+    Expect("bar fills today: second, 6 quests", plan.Rows[1].Society.Name == "Dwarves" && R("Dwarves").ToTake == 6);
+    Expect("rank-up to Bloodsworn: row kept, 0 quests, not finished", R("Omicrons") is { ToTake: 0, RankUpToday: true, Finished: false });
+    Expect("the two rank-up days use all 12 allowances", plan.Unplanned == 0 && plan.Rows.Where(r => !r.RankUpToday).All(r => r.ToTake == 0));
+
+    // Already ranked up today with 3 done: 3 bonus left.
+    var dwf = data.Societies.First(s => s.Name == "Dwarves");
+    var after = new SocietyState { Rank = 6, Reputation = 0, Needed = 1320, Done = 3, RankUpsToday = 1 };
+    var p2 = Planner.Build(data, new PlanInput(12, id => id == dwf.Id ? after : Maxed(data.ById[id]), _ => 100, 100, Mode: PlanMode.Reputation));
+    Expect($"ranked up earlier today, 3 done: 3 bonus left -> {p2.Rows.FirstOrDefault()?.ToTake}", p2.Rows.FirstOrDefault() is { ToTake: 3 });
+    Expect("days count today's bonus quests", data.DaysToMax(dwf, 6, 0, 1320, 3, 1) == data.DaysToMax(dwf, 6, 0, 1320, 0) );
+    // Rank-up to max rank opens no bonus quests.
+    var toMaxWithBonus = data.DaysToMax(dwf, 7, 1700, 1730, 0);
+    Expect($"Sworn 1700/1730: Bloodsworn today ({toMaxWithBonus})", toMaxWithBonus == 1);
+}
+
+// Days until the class levels out of an XP society's band.
+Console.WriteLine("== Days out of band");
+{
+    var px = data.Societies.First(s => s.Name == "Pixies");
+    var tbl = new XpTable(data, []);
+    var need79 = data.ExpToNext(79);
+    Expect($"Lv 79 one quest short of 80, none done: today -> {Planner.DaysOutOfBand(data, tbl, px, 79, need79 - 1, 80, 0)}", Planner.DaysOutOfBand(data, tbl, px, 79, need79 - 1, 80, 0) == 1);
+    Expect($"same, 3 done today: tomorrow -> {Planner.DaysOutOfBand(data, tbl, px, 79, need79 - 1, 80, 3)}", Planner.DaysOutOfBand(data, tbl, px, 79, need79 - 1, 80, 3) == 1);
+    Expect("already out of band: null", Planner.DaysOutOfBand(data, tbl, px, 80, 0, 80, 0) == null);
+    var from70 = Planner.DaysOutOfBand(data, tbl, px, 70, 0, 80, 0);
+    var from79 = Planner.DaysOutOfBand(data, tbl, px, 79, 0, 80, 0);
+    Expect($"Lv 70 takes longer than Lv 79 ({from70} vs {from79} days, formula XP)", from70 > from79 && from79 >= 1);
+    var real = new XpTable(data, [new XpSample { Society = px.Id, ClassLevel = 79, Xp = 337_716, Estimate = data.EstimatedXp(px, 79) }]);
+    Console.WriteLine($"  with your Pixies turn-ins: Lv 79 from 0 XP -> {Planner.DaysOutOfBand(data, real, px, 79, 0, 80, 0)} days, Lv 70 -> {Planner.DaysOutOfBand(data, real, px, 70, 0, 80, 0)} days");
+}
+
+// XP table: one Arkasodara turn-in at Lv 82 paying 1.1x the formula.
+Console.WriteLine("== XP table");
+var est82 = data.EstimatedXp(arka, 82);
+var table = new XpTable(data, [new XpSample { Society = arka.Id, ClassLevel = 82, Xp = (int)(est82 * 1.1), Estimate = est82 }]);
+var at82 = table.Xp(arka, 82);
+var at85 = table.Xp(arka, 85);
+var pelu = table.Xp(data.Societies.First(s => s.Name == "Pelupelu"), 91);
+Expect($"Lv 82 recorded {at82.Xp:N0}", at82.Source == XpSource.Recorded && at82.Xp == (int)(est82 * 1.1));
+Expect($"Lv 85 calibrated {at85.Xp:N0} = 1.1 x {data.EstimatedXp(arka, 85):N0}", at85.Source == XpSource.Calibrated && Math.Abs(at85.Xp - data.EstimatedXp(arka, 85) * 1.1) < 2);
+Expect($"Lv 95 (clamped to 89 band) still calibrated: {table.Xp(arka, 95).Source}", table.Xp(arka, 95).Source == XpSource.Calibrated);
+var peluSoc = data.Societies.First(s => s.Name == "Pelupelu");
+Expect($"Pelupelu with no samples of its own: other societies' ratio, {pelu.Xp:N0} = 1.1 x {data.EstimatedXp(peluSoc, 91):N0}", pelu.Source == XpSource.Calibrated && Math.Abs(pelu.Xp - data.EstimatedXp(peluSoc, 91) * 1.1) < 2);
+Expect("no samples at all: formula", new XpTable(data, []).Xp(peluSoc, 91).Source == XpSource.Estimate);
+Expect("crafting samples don't count towards the nearest-expansion ratio",
+    new XpTable(data, [new XpSample { Society = data.Societies.First(s => s.Name == "Dwarves").Id, ClassLevel = 92, Xp = 1000, Estimate = 54000 }]).NearestRatio(peluSoc) == null);
+
+// The real turn-ins saved by the plugin, if there are any.
+var cfgPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"XIVLauncher\pluginConfigs\SocietyMammet.json");
+if (File.Exists(cfgPath))
+{
+    using var cfg = System.Text.Json.JsonDocument.Parse(File.ReadAllText(cfgPath));
+    var real = cfg.RootElement.GetProperty("XpSamples").EnumerateArray().Select(e => new XpSample
+    {
+        Society = e.GetProperty("Society").GetUInt32(), ClassLevel = e.GetProperty("ClassLevel").GetInt32(),
+        Xp = e.GetProperty("Xp").GetInt32(), Estimate = e.GetProperty("Estimate").GetInt32(),
+    }).ToList();
+    var rt = new XpTable(data, real);
+    Console.WriteLine($"== Your {real.Count} recorded turn-ins");
+    foreach (var s in data.Societies.Where(s => s.GivesXp))
+    {
+        var lo = rt.Xp(s, s.QuestLevel); var hi = rt.Xp(s, s.LevelMax);
+        var from = rt.Ratio(s.Id) is { } own ? $"own {own:0.00}x" : rt.NearestRatio(s) is { } n ? $"{n.Ratio:0.00}x from {n.From}" : "formula";
+        Console.WriteLine($"  [{from,-30}] {s.Name,-11} Lv {s.QuestLevel}: {lo.Xp,10:N0} {lo.Source,-10} ({(double)lo.Xp / data.ExpToNext(s.QuestLevel):P1})   Lv {s.LevelMax}: {hi.Xp,10:N0} {hi.Source,-10} ({(double)hi.Xp / data.ExpToNext(s.LevelMax):P1})");
+    }
+}
+Console.WriteLine(fails == 0 ? "All XP checks passed." : $"{fails} XP check(s) FAILED.");
+
+
+// Days to max rank for crafting/gathering societies, from a fresh start (wiki: Dwarves Friendly -> Bloodsworn 27 days).
+Console.WriteLine("== Days to max rank (crafting/gathering), from the start rank with an empty bar");
+foreach (var s in data.Societies.Where(s => s.StopsAtMax))
+{
+    var start = data.RepPerQuest[s.Id].Keys.Min();
+    var days = data.DaysToMax(s, start, 0, 0, 0);
+    Console.WriteLine($"  {s.Name,-11} from {data.RankName(start),-10} rep/quest {string.Join(",", data.RepPerQuest[s.Id].Select(p => $"r{p.Key}:{p.Value}"))}  -> {data.RankName(s.MaxRank)} in {days} days");
+}
+var dw = data.Societies.First(s => s.Name == "Dwarves");
+Expect($"Dwarves from Friendly: {data.DaysToMax(dw, 3, 0, 0, 0)} days (wiki 27)", Math.Abs((data.DaysToMax(dw, 3, 0, 0, 0) ?? 0) - 27) <= 1);
+Expect("maxed: no days", data.DaysToMax(dw, 8, 0, 0, 0) == null);
+Expect($"Sworn 1700/1730, none done today: 1 day (today) -> {data.DaysToMax(dw, 7, 1700, 1730, 0)}", data.DaysToMax(dw, 7, 1700, 1730, 0) == 1);
+Expect($"Sworn 1700/1730, 3 done today: tomorrow -> {data.DaysToMax(dw, 7, 1700, 1730, 3)}", data.DaysToMax(dw, 7, 1700, 1730, 3) == 1);
+Expect($"bar full at Honored (rank-up waiting): {data.DaysToMax(dw, 6, 1320, 1320, 0)} days", data.DaysToMax(dw, 6, 1320, 1320, 0) is > 0);
+Console.WriteLine("\nQuest level by rank (ARR societies rise with rank):");
+{
+    var sy = data.Societies.First(s => s.Name == "Sylphs");
+    Expect("Sylphs need Lv 42 at Neutral", sy.QuestLevelAt(1) == 42);
+    Expect("Sylphs need Lv 45 at Recognized", sy.QuestLevelAt(2) == 45);
+    Expect("Sylphs need Lv 48 at Friendly and Trusted", sy.QuestLevelAt(3) == 48 && sy.QuestLevelAt(4) == 48);
+    Expect("Kojin stay Lv 60 at every rank", data.Societies.First(s => s.Name == "Kojin").QuestLevelAt(6) == 60);
+    var all = data.CombatClasses.Concat(data.Crafters).Concat(data.Gatherers).ToList();
+    SocietyState? St(uint id) => id == sy.Id ? new SocietyState { Rank = 2, Reputation = 100, Needed = 500 } : Maxed(data.ById[id]);
+    foreach (var mode in new[] { PlanMode.Leveling, PlanMode.Reputation })
+    {
+        // Every combat class at 44: below the Recognized pool's 45.
+        var low = Planner.Build(data, new PlanInput(12, St, idx => data.CombatClasses.Any(c => c.ExpArrayIndex == idx) ? 44 : 100, 100, Mode: mode));
+        Expect($"{mode}: Recognized Sylphs with only Lv 44 combat classes are skipped (needs Lv 45)",
+            low.Rows.All(r => r.Society.Id != sy.Id || r.ToTake == 0) && low.Blocked.Any(b => b.Society.Id == sy.Id && b.Note.Contains("Lv 45")));
+        var ok = Planner.Build(data, new PlanInput(12, St, idx => data.CombatClasses.Any(c => c.ExpArrayIndex == idx) ? 45 : 100, 100, Mode: mode));
+        Expect($"{mode}: Recognized Sylphs planned with a Lv 45 class", ok.Rows.Any(r => r.Society.Id == sy.Id && r.ToTake == 3));
+    }
+}
+
+Console.WriteLine("\nUnlocking societies:");
+{
+    Expect("every society has an unlock quest", data.Societies.All(s => data.UnlockQuestOf.ContainsKey(s.Id)));
+    var ark = data.Societies.First(s => s.Name == "Arkasodara");
+    var arkQ = data.UnlockQuestOf[ark.Id];
+    Expect("Arkasodara unlock quest is Hippos Born to Run (Lv 80)", data.UnlockQuests[arkQ].Name == "Hippos Born to Run" && data.UnlockQuests[arkQ].Level == 80);
+    foreach (var s in data.Societies)
+    {
+        var none = data.NextUnlockStep(s.Id, _ => false, _ => false);
+        var allButUnlock = data.NextUnlockStep(s.Id, q => q != data.UnlockQuestOf[s.Id], _ => false);
+        Console.WriteLine($"  {s.Name,-12} unlock: {data.UnlockQuests[data.UnlockQuestOf[s.Id]].Name} · with nothing done: {(none!.MainScenario ? "main scenario " : "")}{none.Quest.Name}");
+        if (allButUnlock?.IsUnlockQuest != true) Expect($"{s.Name}: only the unlock quest left -> it is the next step", false);
+    }
+    Expect("Arkasodara with nothing done waits on the main scenario", data.NextUnlockStep(ark.Id, _ => false, _ => false)!.MainScenario);
+    // Main scenario done, side quests not: the first side quest whose prerequisites are done.
+    var msqDone = data.NextUnlockStep(ark.Id, q => data.UnlockQuests.TryGetValue(q, out var u) && u.MainScenario, _ => false)!;
+    Expect($"Arkasodara with the main scenario done: a side quest first ({msqDone.Quest.Name})", !msqDone.MainScenario && !msqDone.IsUnlockQuest);
+    var budding = data.NextUnlockStep(ark.Id, q => q != 70033 && q != arkQ, q => q == 70033)!;
+    Expect("Arkasodara: only A Budding Adventure and the unlock left -> A Budding Adventure, in journal", budding.Quest.Id == 70033 && budding.Accepted);
+    Expect("unlocked (unlock quest done) -> no step", data.NextUnlockStep(ark.Id, q => q == arkQ, _ => false) == null);
+
+    // Planner: Arkasodara and Omicrons locked (unlock quest next), Pelupelu locked behind the main scenario, the rest maxed.
+    var omi = data.Societies.First(s => s.Name == "Omicrons");
+    var pel = data.Societies.First(s => s.Name == "Pelupelu");
+    var qit = data.Societies.First(s => s.Name == "Qitari");
+    SocietyState? St(uint id)
+    {
+        var s = data.ById[id];
+        if (id == ark.Id || id == omi.Id) return new SocietyState { Rank = 0, Unlock = data.NextUnlockStep(id, q => q != data.UnlockQuestOf[id], _ => false) };
+        if (id == pel.Id) return new SocietyState { Rank = 0, Unlock = data.NextUnlockStep(id, _ => false, _ => false) };
+        if (id == qit.Id) return new SocietyState { Rank = 4, Reputation = 0, Needed = 1000 };
+        return Maxed(s);
+    }
+    var plan = Planner.Build(data, new PlanInput(12, St, _ => 100, 100, Mode: PlanMode.Reputation));
+    foreach (var r in plan.Rows) Console.WriteLine($"  {r.Tier,-11} {r.Society.Name,-11} take {r.ToTake} days {r.DaysToMax} {r.Note}");
+    var unlockRows = plan.Rows.Where(r => r.Tier == PlanTier.Unlock).ToList();
+    Expect("3 locked societies listed first, before the dailies", unlockRows.Count == 3 && plan.Rows.Take(3).All(r => r.Tier == PlanTier.Unlock));
+    Expect("unlock rows take no allowances and aren't finished", unlockRows.All(r => r.ToTake == 0 && !r.Finished));
+    Expect("doable unlocks before the one waiting on the main scenario", unlockRows[^1].Society.Id == pel.Id && unlockRows[^1].Unlock!.MainScenario);
+    Expect("doable unlocks longest to max first", unlockRows[0].DaysToMax >= unlockRows[1].DaysToMax);
+    Expect("Qitari still gets its 3 quests", plan.Rows.Any(r => r.Society.Id == qit.Id && r.ToTake == 3));
+    Expect("estimate counts the locked societies (at least a full Neutral → Bloodsworn run)", plan.AllMaxDays >= unlockRows.Max(r => r.DaysToMax) && plan.SocietiesLeft == 4);
+    var lev = Planner.Build(data, new PlanInput(12, St, _ => 100, 100, Mode: PlanMode.Leveling));
+    Expect("Leveling mode lists no unlock rows", lev.Rows.All(r => r.Tier != PlanTier.Unlock));
+}
+
+Console.WriteLine("\nNearest aetheryte to each quest-giver:");
+{
+    var gd2 = new GameData(sqpack);
+    var aeth = new Aetherytes(gd2.GetExcelSheet<Lumina.Excel.Sheets.Aetheryte>()!, gd2.GetSubrowExcelSheet<Lumina.Excel.Sheets.MapMarker>()!);
+    var missing = 0;
+    foreach (var s in data.Societies)
+    {
+        var a = aeth.Nearest(s);
+        if (a == null) missing++;
+        Console.WriteLine($"  {s.Name,-12} {s.Place,-24} ({s.X:0.0}, {s.Y:0.0}) -> " + (a == null ? "none in zone" : $"{a.Name} ({a.X:0.0}, {a.Y:0.0}), {Aetherytes.Dist(a.X, a.Y, s.X, s.Y):0.0} away"));
+    }
+    Expect("most societies have an aetheryte in the quest-giver's zone", missing <= 3);
+    var nam = data.Societies.First(s => s.Name == "Namazu");
+    Expect("Namazu -> Dhoro Iloh", aeth.Nearest(nam)?.Name == "Dhoro Iloh");
+}
+
+Console.WriteLine(fails == 0 ? "All checks passed." : $"{fails} check(s) FAILED.");
+
+sealed class LuminaSheets(GameData gd) : ISheets
+{
+    public ExcelSheet<T> Sheet<T>() where T : struct, IExcelRow<T> => gd.GetExcelSheet<T>()!;
+}

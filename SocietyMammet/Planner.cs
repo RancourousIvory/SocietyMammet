@@ -1,0 +1,358 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace SocietyMammet;
+
+/// <summary>What the plan optimises for (a setting, added 2026-12-12).</summary>
+public enum PlanMode
+{
+    /// <summary>XP societies for combat leveling first, then reputation-only societies newest first.</summary>
+    Leveling,
+    /// <summary>Every unlocked society below max rank, ordered so all of them reach max rank soonest.</summary>
+    Reputation,
+}
+
+/// <summary>Why a society is in today's plan.</summary>
+public enum PlanTier
+{
+    /// <summary>A combat society with a class in its XP band: XP first, reputation ignored.</summary>
+    Xp,
+    /// <summary>Reputation-only societies below max rank (crafting, gathering, low-XP combat), newest expansion first.</summary>
+    CraftGather,
+    /// <summary>XP combat societies no class can level from right now (reputation or currency only).</summary>
+    Combat,
+    /// <summary>Reputation mode: locked societies, longest to max rank first, with the next quest toward unlocking them.</summary>
+    Unlock,
+}
+
+/// <summary>One society in today's plan.</summary>
+public sealed record PlanRow(
+    Society Society, PlanTier Tier, int Done, int Accepted, int ToTake,
+    CombatClass? Class, int ClassLevel, double XpShare, int XpEach, string Note,
+    XpSource XpSource = XpSource.Estimate,
+    int? DaysToMax = null,   // reputation-only societies: days of dailies to max rank
+    int? DaysOutOfBand = null, // XP societies: days of this society's dailies until the class levels out of its band
+    int BandExitLevel = 0,     // the level that ends it (LevelMax + 1, or the level cap)
+    bool RankUpToday = false,  // Reputation mode: ranks up today (rank-up quest, then 3 bonus quests)
+    UnlockStep? Unlock = null) // Unlock rows: the next quest toward unlocking the society
+{
+    public int Left => ToTake + Accepted;
+    public bool Finished => Left == 0 && !RankUpToday && Tier != PlanTier.Unlock;
+}
+
+/// <summary>Everything the planner needs, as plain values, so the harness can run it without the game.</summary>
+public sealed record PlanInput(
+    int Allowances,
+    Func<uint, SocietyState?> State,
+    Func<int, int> LevelOf,   // by ExpArrayIndex
+    int LevelCap,
+    bool FillWithCombat = true,
+    XpTable? Xp = null,    // recorded XP; null = formula only
+    Func<int, int>? ExpOf = null,   // XP into the current level, by ExpArrayIndex; null = 0
+    PlanMode Mode = PlanMode.Leveling);
+
+/// <summary>AllMaxDays (Reputation mode): estimated days until every unlocked society is at max rank.</summary>
+public sealed record Plan(List<PlanRow> Rows, int Unplanned, List<PlanRow> Blocked, PlanMode Mode = PlanMode.Leveling,
+    int? AllMaxDays = null, int SocietiesLeft = 0);
+
+/// <summary>
+/// Today's allied society plan:
+/// 1. XP combat societies (Pixies onward, <see cref="Society.GivesXp"/>) where a combat class is inside the quests' XP band,
+///    highest-level society first, each with a combat class inside that band: the first role that has one
+///    (magical ranged, physical ranged, melee, healer, tank), its highest level within that role.
+/// 2. Allowances left over go to reputation-only societies below max rank (crafting, gathering, and the older
+///    low-XP combat ones), newest expansion first; they stop at max rank.
+/// 3. Then (optional) XP combat societies nobody can level from right now, ranking-up ones first.
+/// </summary>
+public static class Planner
+{
+    public static Plan Build(SocietyData data, PlanInput input) =>
+        input.Mode == PlanMode.Reputation ? BuildReputation(data, input) : BuildLeveling(data, input);
+
+    private static Plan BuildLeveling(SocietyData data, PlanInput input)
+    {
+        var budget = input.Allowances;
+        var rows = new List<PlanRow>();
+        var blocked = new List<PlanRow>();
+        var used = new HashSet<uint>();
+
+        int Take(int open)
+        {
+            var n = Math.Min(open, budget);
+            budget -= n;
+            return n;
+        }
+
+        var unlocked = data.Societies
+            .Select(s => (S: s, St: input.State(s.Id)))
+            .Where(x => x.St is { Unlocked: true })
+            .Select(x => (x.S, St: x.St!))
+            .ToList();
+
+        // 1. XP: every XP combat society whose band holds a combat class below the level cap.
+        var table = input.Xp ?? new XpTable(data, []);
+        double Share(Society s, int lvl) => data.ExpToNext(lvl) is > 0 and var need ? (double)table.Xp(s, lvl).Xp / need : 0;
+
+        var xp = new List<(Society S, SocietyState St, CombatClass C, int Lvl, double Share)>();
+        foreach (var (s, st) in unlocked.Where(x => x.S.GivesXp))
+        {
+            var best = data.CombatClasses
+                .Select(c => (C: c, Lvl: input.LevelOf(c.ExpArrayIndex)))
+                .Where(c => c.Lvl >= s.QuestLevel && c.Lvl <= s.LevelMax && c.Lvl < input.LevelCap)
+                .Select(c => (c.C, c.Lvl, Share: Share(s, c.Lvl)))
+                // Order (2026-11-23): caster, then physical ranged, melee, healer, tank; highest level within a role.
+                .OrderBy(c => c.C.Role).ThenByDescending(c => c.Lvl)
+                .FirstOrDefault();
+            if (best.C != null)
+                xp.Add((s, st, best.C, best.Lvl, best.Share));
+        }
+        // Highest-level societies first (Pelupelu before Arkasodara before Pixies…); they also get allowances first.
+        foreach (var (s, st, c, lvl, share) in xp.OrderByDescending(x => x.S.QuestLevel).ThenByDescending(x => x.Share))
+        {
+            used.Add(s.Id);
+            var note = st.Rank >= s.MaxRank ? "max rank: XP only" : BarFull(st) ? "bar full: XP only until the rank-up quest" : "";
+            var (each, source) = table.Xp(s, lvl);
+            var exit = Math.Min(s.LevelMax + 1, input.LevelCap);
+            var days = DaysOutOfBand(data, table, s, lvl, input.ExpOf?.Invoke(c.ExpArrayIndex) ?? 0, exit, st.Done);
+            rows.Add(new PlanRow(s, PlanTier.Xp, st.Done, st.Accepted, Take(Open(st)), c, lvl, share, each, note, source,
+                DaysOutOfBand: days, BandExitLevel: exit));
+        }
+
+        // 2. Reputation-only below max rank, newest expansion first; within one, closest to the next rank first.
+        var crafts = unlocked
+            .Where(x => x.S.StopsAtMax && x.St.Rank < x.S.MaxRank)
+            .OrderByDescending(x => x.S.Expansion)
+            .ThenByDescending(x => x.St.Needed > 0 ? (double)x.St.Reputation / x.St.Needed : 0)
+            .ThenBy(x => x.S.Id);
+        foreach (var (s, st) in crafts)
+        {
+            used.Add(s.Id);
+            var days = data.DaysToMax(s, st.Rank, st.Reputation, st.Needed, st.Done, st.RankUpsToday);
+            var rank = st.Rank;
+            var pool = s.Kind switch
+            {
+                SocietyKind.Crafting => data.Crafters,
+                SocietyKind.Gathering => data.Gatherers,
+                SocietyKind.Combat => data.CombatClasses,
+                _ => data.Crafters.Concat(data.Gatherers).ToList(),
+            };
+            var able = pool.Select(c => (C: c, Lvl: input.LevelOf(c.ExpArrayIndex))).Where(c => c.Lvl >= s.QuestLevelAt(rank)).ToList();
+            if (able.Count == 0)
+            {
+                blocked.Add(new PlanRow(s, PlanTier.CraftGather, st.Done, st.Accepted, 0, null, 0, 0, 0,
+                    $"needs a Lv {s.QuestLevelAt(st.Rank)} {(s.Kind == SocietyKind.Gathering ? "gatherer" : s.Kind == SocietyKind.Crafting ? "crafter" : s.Kind == SocietyKind.Combat ? "combat class" : "crafter or gatherer")}", DaysToMax: days));
+                continue;
+            }
+            if (BarFull(st))
+            {
+                blocked.Add(new PlanRow(s, PlanTier.CraftGather, st.Done, st.Accepted, 0, null, 0, 0, 0, "rank-up quest waiting", DaysToMax: days));
+                if (st.Accepted > 0 || st.Done > 0)
+                    rows.Add(blocked[^1]);
+                continue;
+            }
+            // Lowest class that still levels (the XP isn't wasted), else the highest.
+            var pick = able.Where(c => c.Lvl < input.LevelCap).OrderBy(c => c.Lvl).Select(c => ((CombatClass, int)?)(c.C, c.Lvl)).FirstOrDefault()
+                       ?? able.OrderByDescending(c => c.Lvl).Select(c => (c.C, c.Lvl)).First();
+            rows.Add(new PlanRow(s, PlanTier.CraftGather, st.Done, st.Accepted, Take(Open(st)), pick.Item1, pick.Item2, 0, 0, "", DaysToMax: days));
+        }
+
+        // 3. XP combat societies no class levels from right now: still ranking up first (newest expansion first), then maxed (currency).
+        foreach (var (s, st) in unlocked
+                     .Where(x => x.S.GivesXp && !used.Contains(x.S.Id))
+                     .OrderBy(x => x.St.Rank >= x.S.MaxRank || BarFull(x.St) ? 1 : 0)
+                     .ThenByDescending(x => x.S.Expansion).ThenBy(x => x.S.Id))
+        {
+            var note = st.Rank >= s.MaxRank ? "max rank: currency only" : BarFull(st) ? "rank-up quest waiting" : "reputation";
+            var take = input.FillWithCombat ? Take(Open(st)) : 0;
+            rows.Add(new PlanRow(s, PlanTier.Combat, st.Done, st.Accepted, take, null, 0, 0, 0, note));
+        }
+
+        // Keep what has work today or was done today; the rest is noise in the widget.
+        rows = rows.Where(r => r.ToTake > 0 || r.Accepted > 0 || r.Done > 0).ToList();
+        return new Plan(rows, budget, blocked);
+    }
+
+    /// <summary>
+    /// Reputation mode: every unlocked society below max rank (combat included), most days to max rank first.
+    /// Goal (2026-12-12): every society maxed on the earliest day. 12 allowances a day, at most 3 per society,
+    /// so no plan beats max(quests left / 12, longest society's days); doing the longest first keeps four societies
+    /// going (no idle slots) as long as possible, which reaches that bound. Fewest-first leaves the long ones alone
+    /// at the end with slots idle (e.g. four 4-day + two 8-day societies: 8 days vs 12).
+    /// Combat societies take a class that also gets XP from them when there is one (same role order as Leveling).
+    /// </summary>
+    private static Plan BuildReputation(SocietyData data, PlanInput input)
+    {
+        var budget = input.Allowances;
+        var rows = new List<PlanRow>();
+        var blocked = new List<PlanRow>();
+        int Take(int open)
+        {
+            var n = Math.Min(open, budget);
+            budget -= n;
+            return n;
+        }
+
+        var left = data.Societies
+            .Select(s => (S: s, St: input.State(s.Id)))
+            .Where(x => x.St is { Unlocked: true } && x.St.Rank < x.S.MaxRank)
+            .Select(x => (x.S, St: x.St!,
+                Days: data.DaysToMax(x.S, x.St!.Rank, x.St.Reputation, x.St.Needed, x.St.Done, x.St.RankUpsToday),
+                Quests: data.QuestsToMax(x.S, x.St.Rank, x.St.Reputation, x.St.Needed),
+                RankUp: RankUpToday(data, x.S, x.St)))
+            // Rank-up days first: that society can take 6 quests today (3, the rank-up quest, 3 bonus), and the bonus
+            // 3 only exist today. A full bar (rank-up quest ready) before one that fills with today's quests.
+            // Then most days to max rank first, so the last society finishes soonest.
+            .OrderBy(x => x.RankUp switch { RankUp.Ready => 0, RankUp.Today => 1, RankUp.ToMax => 2, _ => 3 })
+            .ThenByDescending(x => x.Days ?? -1)
+            .ThenByDescending(x => x.Quests ?? -1)
+            .ThenByDescending(x => x.S.Expansion)
+            .ThenBy(x => x.S.Id)
+            .ToList();
+
+        foreach (var (s, st, days, _, rankUp) in left)
+        {
+            var pick = RepClass(data, input, s, st.Rank);
+            if (pick == null)
+            {
+                blocked.Add(new PlanRow(s, PlanTier.CraftGather, st.Done, st.Accepted, 0, null, 0, 0, 0,
+                    $"needs a Lv {s.QuestLevelAt(st.Rank)} {ClassNoun(s.Kind)}", DaysToMax: days));
+                continue;
+            }
+            var (c, lvl) = pick.Value;
+            var xpToo = s.GivesXp && lvl >= s.QuestLevel && lvl <= s.LevelMax && lvl < input.LevelCap ? " · XP too" : "";
+            var next = data.RankName(st.Rank + 1);
+            var (open, note) = rankUp switch
+            {
+                // Bar already full: the rank-up quest first, then today's quests plus the 3 it opens.
+                RankUp.Ready => (Open(st) + SocietyData.QuestsPerSocietyPerDay, $"rank-up quest to {next} first, then {Open(st) + SocietyData.QuestsPerSocietyPerDay} quests"),
+                // Today's quests fill the bar: do them, the rank-up quest, then 3 bonus quests.
+                RankUp.Today => (Open(st) + SocietyData.QuestsPerSocietyPerDay, $"rank-up day: {QuestsToFill(data, s, st)} quest{(QuestsToFill(data, s, st) == 1 ? "" : "s")}, rank-up quest to {next}, then 3 bonus"),
+                // Bar full at the rank below max: only the rank-up quest is left, and max rank opens no bonus.
+                RankUp.ToMax => (0, $"rank-up quest to {next}: no more dailies needed"),
+                _ => (Open(st), ""),
+            };
+            rows.Add(new PlanRow(s, PlanTier.CraftGather, st.Done, st.Accepted, Take(open), c, lvl, 0, 0, (note + xpToo).TrimStart(' ', '·'),
+                DaysToMax: days, RankUpToday: rankUp != RankUp.None));
+        }
+        rows = rows.Where(r => r.ToTake > 0 || r.Accepted > 0 || r.Done > 0 || r.RankUpToday).ToList();
+
+        // Locked societies: unlocking the longest ones first starts their clocks soonest. They take no allowances
+        // (unlock quests aren't dailies); once unlocked they join the plan above on the next read.
+        var locked = data.Societies
+            .Select(s => (S: s, St: input.State(s.Id)))
+            .Where(x => x.St is { Unlocked: false, Unlock: not null })
+            .Select(x => (x.S, Step: x.St!.Unlock!,
+                Days: data.DaysToMax(x.S, 1, 0, data.RankRequired.GetValueOrDefault(1), 0),
+                Quests: data.QuestsToMax(x.S, 1, 0, data.RankRequired.GetValueOrDefault(1))))
+            .OrderBy(x => x.Step.MainScenario ? 1 : 0)
+            .ThenByDescending(x => x.Days ?? -1)
+            .ThenByDescending(x => x.S.Expansion)
+            .ToList();
+        rows.InsertRange(0, locked.Select(x => new PlanRow(x.S, PlanTier.Unlock, 0, 0, 0, null, 0, 0, 0, UnlockNote(x.Step),
+            DaysToMax: x.Days, Unlock: x.Step)));
+
+        // Days until the last one is done: the longest single society (3 a day), or all the quests left at 12 a day,
+        // whichever is longer. Assumes every day's allowances go to societies (rank-up bonus quests ignored).
+        // Locked societies count as if unlocked today.
+        var all = left.Where(x => x.Days != null && x.Quests != null).Select(x => (x.Days, x.Quests))
+            .Concat(locked.Where(x => x.Days != null && x.Quests != null).Select(x => (x.Days, x.Quests))).ToList();
+        int? allMax = all.Count == 0 ? null : Math.Max(all.Max(x => x.Days!.Value),
+            (int)Math.Ceiling((all.Sum(x => x.Quests!.Value) + Math.Max(0, SocietyData.AllowancesPerDay - input.Allowances))
+                              / (double)SocietyData.AllowancesPerDay));
+        return new Plan(rows, budget, blocked, PlanMode.Reputation, allMax, left.Count + locked.Count);
+    }
+
+    /// <summary>"unlock: Hippos Born to Run (Lv 80)", "next: A Budding Adventure (Lv 80) · in journal", "main scenario: Endwalker".</summary>
+    public static string UnlockNote(UnlockStep step) =>
+        step.MainScenario ? $"main scenario first: {step.Quest.Name}"
+        : (step.IsUnlockQuest ? "unlock quest: " : "next: ") + $"{step.Quest.Name} (Lv {step.Quest.Level})" + (step.Accepted ? " · in journal" : "");
+
+    private enum RankUp { None, Ready, Today, ToMax }
+
+    /// <summary>
+    /// Whether this society ranks up today: Ready (bar full now), Today (the quests left today fill it),
+    /// ToMax (bar full and the next rank is max: no bonus quests), or None.
+    /// </summary>
+    private static RankUp RankUpToday(SocietyData data, Society s, SocietyState st)
+    {
+        if (st.Needed <= 0 || st.Rank >= s.MaxRank)
+            return RankUp.None;
+        if (BarFull(st))
+            return st.Rank + 1 >= s.MaxRank ? RankUp.ToMax : RankUp.Ready;
+        // Reaching max rank from today's quests opens no bonus, so it's an ordinary day for planning.
+        return st.Rank + 1 < s.MaxRank && QuestsToFill(data, s, st) <= Open(st) ? RankUp.Today : RankUp.None;
+    }
+
+    /// <summary>Daily quests until the bar is full at the current rank.</summary>
+    private static int QuestsToFill(SocietyData data, Society s, SocietyState st)
+    {
+        var gain = data.RepAt(s.Id, st.Rank);
+        return gain <= 0 ? int.MaxValue : (int)Math.Ceiling(Math.Max(0, st.Needed - st.Reputation) / (double)gain);
+    }
+
+    /// <summary>Class for a society in Reputation mode: a combat class in the XP band if any (role order), else as Leveling.</summary>
+    private static (CombatClass C, int Lvl)? RepClass(SocietyData data, PlanInput input, Society s, int rank)
+    {
+        var pool = s.Kind switch
+        {
+            SocietyKind.Crafting => data.Crafters,
+            SocietyKind.Gathering => data.Gatherers,
+            SocietyKind.Combat => data.CombatClasses,
+            _ => data.Crafters.Concat(data.Gatherers).ToList(),
+        };
+        var able = pool.Select(c => (C: c, Lvl: input.LevelOf(c.ExpArrayIndex))).Where(c => c.Lvl >= s.QuestLevelAt(rank)).ToList();
+        if (able.Count == 0)
+            return null;
+        if (s.GivesXp && able.Where(c => c.Lvl <= s.LevelMax && c.Lvl < input.LevelCap)
+                .OrderBy(c => c.C.Role).ThenByDescending(c => c.Lvl).FirstOrDefault() is { C: not null } inBand)
+            return inBand;
+        return able.Where(c => c.Lvl < input.LevelCap).OrderBy(c => c.Lvl).Select(c => ((CombatClass, int)?)(c.C, c.Lvl)).FirstOrDefault()
+               ?? able.OrderByDescending(c => c.Lvl).Select(c => (c.C, c.Lvl)).First();
+    }
+
+    private static string ClassNoun(SocietyKind k) => k switch
+    {
+        SocietyKind.Gathering => "gatherer",
+        SocietyKind.Crafting => "crafter",
+        SocietyKind.Combat => "combat class",
+        _ => "crafter or gatherer",
+    };
+
+    /// <summary>
+    /// Days of this society's dailies (3 a day; today counts as day 1 while it still has quests) until a class at
+    /// <paramref name="level"/> with <paramref name="exp"/> into it reaches <paramref name="exitLevel"/>, at the planned
+    /// XP per quest for each level on the way. XP from anything else isn't counted. Null if it can't be worked out.
+    /// </summary>
+    public static int? DaysOutOfBand(SocietyData data, XpTable table, Society s, int level, int exp, int exitLevel, int doneToday)
+    {
+        if (level >= exitLevel)
+            return null;
+        var quota = Math.Max(0, SocietyData.QuestsPerSocietyPerDay - doneToday);
+        var days = quota > 0 ? 1 : 0;
+        long xp = exp;
+        for (var guard = 0; guard < 10_000 && level < exitLevel; guard++)
+        {
+            if (quota == 0)
+            {
+                days++;
+                quota = SocietyData.QuestsPerSocietyPerDay;
+            }
+            var gain = table.Xp(s, level).Xp;
+            if (gain <= 0)
+                return null;
+            xp += gain;
+            quota--;
+            while (level < exitLevel && data.ExpToNext(level) is > 0 and var need && xp >= need)
+            {
+                xp -= need;
+                level++;
+            }
+        }
+        return level >= exitLevel ? days : null;
+    }
+
+    private static int Open(SocietyState st) => Math.Max(0, st.Cap - st.Done - st.Accepted);
+
+    private static bool BarFull(SocietyState st) => st.Needed > 0 && st.Reputation >= st.Needed;
+}

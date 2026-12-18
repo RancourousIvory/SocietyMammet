@@ -1,0 +1,7 @@
+<Project Sdk="Dalamud.NET.Sdk/15.0.0">
+  <PropertyGroup>
+    <Version>0.1.0.0</Version>
+    <Description>Daily allied society quests: allowances, ranks and today's quests in a small widget.</Description>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+</Project>
