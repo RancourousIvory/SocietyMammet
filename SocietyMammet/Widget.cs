@@ -3,6 +3,7 @@ using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Interface.Windowing;
+using RancourousIvory.Theme;
 
 namespace SocietyMammet;
 
@@ -10,13 +11,13 @@ namespace SocietyMammet;
 /// Small borderless widget: allowances left, time to the daily reset, and each society's rank and quests today.
 /// × hides it until the next reset.
 /// </summary>
-public sealed class Widget : Window
+public sealed class Widget : ThemedWindow
 {
-    public static readonly Vector4 Green = new(0.45f, 0.85f, 0.45f, 1f);
-    public static readonly Vector4 Amber = new(1f, 0.75f, 0.3f, 1f);
-    public static readonly Vector4 Red = new(1f, 0.45f, 0.4f, 1f);
-    public static readonly Vector4 Grey = new(0.65f, 0.65f, 0.65f, 1f);
-    public static readonly Vector4 White = new(1f, 1f, 1f, 1f);
+    public static readonly Vector4 Green = MammetTheme.Good;
+    public static readonly Vector4 Amber = MammetTheme.Warn;
+    public static readonly Vector4 Red = MammetTheme.Bad;
+    public static readonly Vector4 Grey = MammetTheme.Muted;
+    public static readonly Vector4 White = MammetTheme.Text;
 
     private const ImGuiWindowFlags BaseFlags =
         ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.AlwaysAutoResize |
@@ -63,6 +64,7 @@ public sealed class Widget : Window
 
     public override void PreDraw()
     {
+        base.PreDraw();
         Flags = BaseFlags;
         if (plugin.Config.WidgetLocked)
             Flags |= ImGuiWindowFlags.NoMove;

@@ -4,11 +4,12 @@ using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Windowing;
+using RancourousIvory.Theme;
 
 namespace SocietyMammet;
 
 /// <summary>/asq window: every society, the raw game reads (to confirm them in game), and settings.</summary>
-public sealed class MainWindow : Window
+public sealed class MainWindow : ThemedWindow
 {
     private readonly Plugin plugin;
     private bool openSettings;
