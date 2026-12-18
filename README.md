@@ -59,6 +59,10 @@ Rested XP, buffs or an Armoury Bonus (if they apply to quests) end up in the rec
 
 `/asq widget` turns the widget on or off.
 
+## Language support
+
+English game clients only, for now. Want another language? [Open an issue](https://github.com/RancourousIvory/SocietyMammet/issues/new) and say which one you play in.
+
 ## Install
 
 Society Mammet isn't in the official Dalamud plugin list. Add its custom repository instead:
