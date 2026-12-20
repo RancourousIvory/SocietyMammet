@@ -46,6 +46,9 @@ public class Configuration : IPluginConfiguration
     /// <summary>After XP and crafting/gathering societies, spend leftover allowances on combat societies nobody levels from.</summary>
     public bool FillWithCombat = true;
 
+    /// <summary>Both modes: the newest expansion's societies below max rank first (all three Dawntrail ones), then the usual plan.</summary>
+    public bool LatestFirst = false;
+
     /// <summary>Widget: also list every society under today's plan.</summary>
     public bool WidgetShowAll = false;
 

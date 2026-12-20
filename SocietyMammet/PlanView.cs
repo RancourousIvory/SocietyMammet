@@ -33,10 +33,21 @@ public static class PlanView
             return;
 
         PlanTier? lastTier = null;
+        var inLatest = false;
         foreach (var r in plan.Rows)
         {
-            if (r.Tier != lastTier)
+            if (r.Latest && !inLatest)
             {
+                // One header for the latest expansion's rows, whatever their tier.
+                inLatest = true;
+                lastTier = null;
+                ImGui.TableNextRow();
+                ImGui.TableNextColumn();
+                ImGui.TextColored(Widget.Grey, $"{r.Society.ExpansionName} first");
+            }
+            else if (!r.Latest && (inLatest || r.Tier != lastTier))
+            {
+                inLatest = false;
                 lastTier = r.Tier;
                 ImGui.TableNextRow();
                 ImGui.TableNextColumn();

@@ -75,6 +75,8 @@ public sealed class MainWindow : ThemedWindow
     {
         var s = plugin.State;
         ImGui.TextUnformatted($"{s.Allowances}/{SocietyData.AllowancesPerDay} allowances left · reset in {Fmt.Until(DateTime.UtcNow, s.NextResetUtc)} (15:00 UTC)");
+        if (plugin.Config.LatestFirst)
+            ImGui.TextWrapped("Latest expansion first: its societies below max rank, then the usual order.");
         ImGui.TextWrapped("Order: combat societies where one of your combat classes is inside the quests' XP band, highest level first (each with your highest "
             + "combat class inside that band), then crafting/gathering societies below max rank, newest expansion first"
             + (plugin.Config.FillWithCombat ? ", then combat societies for reputation or currency." : "."));
@@ -216,6 +218,10 @@ public sealed class MainWindow : ThemedWindow
         if (ImGui.RadioButton("Reputation: every society to max rank, all done on the earliest day", c.Mode == PlanMode.Reputation))
             plugin.SetMode(PlanMode.Reputation);
         ImGui.TextColored(Widget.Grey, "Also: the mode button on the widget, or /asq xp, /asq rep, /asq mode (switch).");
+        changed |= ImGui.Checkbox("Both modes: the latest expansion's societies first", ref c.LatestFirst);
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Every society from the newest expansion (Dawntrail: Pelupelu, Mamool Ja, Yok Huy) below max rank goes first, "
+                + "XP or not. The allowances left follow the mode's usual order: in Leveling, the next XP society (e.g. Arkasodara).");
         ImGui.Separator();
         changed |= ImGui.Checkbox("Show the widget", ref c.ShowWidget);
         changed |= ImGui.Checkbox("Lock widget position", ref c.WidgetLocked);

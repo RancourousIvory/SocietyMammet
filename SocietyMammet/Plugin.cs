@@ -122,7 +122,7 @@ public sealed class Plugin : IDalamudPlugin
                 var key = PlanKey();
                 if (Plan == null || !key.SequenceEqual(planKey))
                 {
-                    Plan = Planner.Build(Data, State.PlanInput(Config.FillWithCombat, Xp, Config.Mode));
+                    Plan = Planner.Build(Data, State.PlanInput(Config.FillWithCombat, Xp, Config.Mode, Config.LatestFirst));
                     planKey = key;
                 }
             }
@@ -158,7 +158,7 @@ public sealed class Plugin : IDalamudPlugin
     /// <summary>Everything Planner.Build reads that can change, so it only runs when the answer could be different.</summary>
     private List<object?> PlanKey()
     {
-        var key = new List<object?> { State.ContentId, State.Allowances, State.LevelCap, Config.FillWithCombat, Config.Mode, Xp };
+        var key = new List<object?> { State.ContentId, State.Allowances, State.LevelCap, Config.FillWithCombat, Config.Mode, Config.LatestFirst, Xp };
         foreach (var s in Data.Societies)
             if (State[s.Id] is { } st)
                 key.Add((st.Rank, st.Reputation, st.Needed, st.Accepted, st.Done, st.RankUpsToday, st.Unlock));

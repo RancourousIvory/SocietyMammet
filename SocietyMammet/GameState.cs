@@ -146,9 +146,9 @@ public sealed unsafe class GameState
         Valid = true;
     }
 
-    public PlanInput PlanInput(bool fillWithCombat, XpTable xp, PlanMode mode) => new(
+    public PlanInput PlanInput(bool fillWithCombat, XpTable xp, PlanMode mode, bool latestFirst) => new(
         Allowances, id => this[id], i => ClassLevels.GetValueOrDefault(i), LevelCap, fillWithCombat, xp,
-        i => ClassExp.GetValueOrDefault(i), mode);
+        i => ClassExp.GetValueOrDefault(i), mode, latestFirst);
 
     public SocietyState? this[uint societyId] => Societies.GetValueOrDefault(societyId);
 

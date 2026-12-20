@@ -199,6 +199,46 @@ Console.WriteLine("== Reputation mode");
     Expect("everything maxed: nothing planned, 0 left", allMax.Rows.Count == 0 && allMax.SocietiesLeft == 0 && allMax.AllMaxDays == null);
 }
 
+// Latest expansion first (setting): Dawntrail's three societies, then the usual order.
+Console.WriteLine("== Latest expansion first");
+{
+    // BLM 85 levels from Arkasodara; nobody is in Pelupelu's band (90-99), so it gives reputation only.
+    var lv = new Dictionary<string, int> { ["BLM"] = 85 };
+    var all = data.CombatClasses.Concat(data.Crafters).Concat(data.Gatherers).ToList();
+    int LevelOf(int idx) => all.Where(c => c.ExpArrayIndex == idx).Select(c => lv.TryGetValue(c.Abbreviation, out var l) ? l : 100).FirstOrDefault(100);
+    var dt = new[] { "Pelupelu", "Mamool Ja", "Yok Huy" };
+    var states = data.Societies.ToDictionary(s => s.Id, s => s.Name switch
+    {
+        "Pelupelu" or "Mamool Ja" or "Yok Huy" or "Arkasodara" or "Loporrits" or "Omicrons" => new SocietyState { Rank = 3, Reputation = 0, Needed = 510 },
+        _ => Maxed(s),
+    });
+    void Show(Plan p) { foreach (var r in p.Rows) Console.WriteLine($"  {(r.Latest ? "*" : " ")} {r.Society.Name,-11} {r.Tier,-11} take {r.ToTake}  {r.Note}"); }
+    string Taken(Plan p) => string.Join(", ", p.Rows.Where(r => r.ToTake > 0).Select(r => r.Society.Name));
+
+    var off = Planner.Build(data, new PlanInput(12, id => states.GetValueOrDefault(id), LevelOf, 100, FillWithCombat: false));
+    Console.WriteLine("  XP mode, off:"); Show(off);
+    Expect($"off: Pelupelu (no XP) gets nothing: {Taken(off)}", off.Rows.All(r => r.Society.Name != "Pelupelu" || r.ToTake == 0));
+    var on = Planner.Build(data, new PlanInput(12, id => states.GetValueOrDefault(id), LevelOf, 100, FillWithCombat: false, LatestFirst: true));
+    Console.WriteLine("  XP mode, on:"); Show(on);
+    Expect($"on: the three Dawntrail societies first, then Arkasodara: {Taken(on)}",
+        on.Rows.Take(3).All(r => r.Latest && dt.Contains(r.Society.Name)) && on.Rows[3].Society.Name == "Arkasodara"
+        && on.Rows.Take(4).All(r => r.ToTake == 3) && on.Rows.Skip(4).All(r => r.ToTake == 0) && on.Unplanned == 0);
+    Expect("on: Arkasodara is still an XP row", on.Rows[3] is { Tier: PlanTier.Xp, Latest: false });
+
+    var lvl = data.Societies.ToDictionary(s => s.Id, s => s.Name switch
+    {
+        "Mamool Ja" or "Yok Huy" => new SocietyState { Rank = 6, Reputation = 0, Needed = 1320 },   // few days left
+        "Loporrits" or "Omicrons" or "Arkasodara" => new SocietyState { Rank = 1, Reputation = 0, Needed = 5000 }, // many days left, no rank-up today
+        _ => Maxed(s),
+    });
+    var rep = Planner.Build(data, new PlanInput(12, id => lvl.GetValueOrDefault(id), LevelOf, 100, Mode: PlanMode.Reputation, LatestFirst: true));
+    Console.WriteLine("  Reputation mode, on:"); Show(rep);
+    Expect($"reputation: Mamool Ja and Yok Huy first despite fewer days: {Taken(rep)}",
+        rep.Rows.Take(2).All(r => r.Latest && r.ToTake == 3) && rep.Rows.Skip(2).Count(r => r.ToTake == 3) == 2);
+    var repOff = Planner.Build(data, new PlanInput(12, id => lvl.GetValueOrDefault(id), LevelOf, 100, Mode: PlanMode.Reputation));
+    Expect($"reputation off: most days first, Dawntrail not first: {Taken(repOff)}", !repOff.Rows[0].Latest);
+}
+
 // Rank-up days in Reputation mode: 6 quests (3, rank-up quest, 3 bonus), planned first; none for the rank-up to max.
 Console.WriteLine("== Rank-up days (Reputation mode)");
 {
