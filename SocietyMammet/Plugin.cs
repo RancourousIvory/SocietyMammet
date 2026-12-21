@@ -46,6 +46,9 @@ public sealed class Plugin : IDalamudPlugin
     private readonly WindowSystem windows = new("SocietyMammet");
     private readonly MainWindow mainWindow;
     private readonly Widget widget;
+
+    /// <summary>The widget, for the main window's "show the widget again" button.</summary>
+    public Widget Widget => widget;
     private readonly IDtrBarEntry dtrEntry;
     private DateTime lastRead = DateTime.MinValue;
     private bool readFailed;
@@ -68,7 +71,7 @@ public sealed class Plugin : IDalamudPlugin
 
         CommandManager.AddHandler(Command, new CommandInfo(OnCommand)
         {
-            HelpMessage = "Open Society Mammet. '/asq widget' shows or hides the widget. '/asq xp' plans for leveling, '/asq rep' for reputation, '/asq mode' switches between them.",
+            HelpMessage = "Open Society Mammet. '/asq widget' brings back a widget closed with ×, or else shows or hides it. '/asq xp' plans for leveling, '/asq rep' for reputation, '/asq mode' switches between them.",
         });
 
         dtrEntry = DtrBar.Get("Society Mammet");
@@ -250,9 +253,15 @@ public sealed class Plugin : IDalamudPlugin
     {
         if (args.Trim().Equals("widget", StringComparison.OrdinalIgnoreCase))
         {
-            Config.ShowWidget = !Config.ShowWidget;
-            widget.DismissedUntilUtc = null;
-            Config.Save();
+            // Closed with ×: bring it back. Otherwise switch it on or off.
+            if (Config.ShowWidget && widget.Dismissed)
+                widget.Restore();
+            else
+            {
+                Config.ShowWidget = !Config.ShowWidget;
+                widget.Restore();
+                Config.Save();
+            }
             return;
         }
         var a = args.Trim().ToLowerInvariant();

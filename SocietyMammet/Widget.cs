@@ -9,7 +9,8 @@ namespace SocietyMammet;
 
 /// <summary>
 /// Small borderless widget: allowances left, time to the daily reset, and each society's rank and quests today.
-/// × hides it until the next reset.
+/// × hides it until the next reset; '/asq widget' or the button in /asq brings it back sooner.
+/// Resizable from its edges and corners (unless locked); a size too small for the plan scrolls.
 /// </summary>
 public sealed class Widget : ThemedWindow
 {
@@ -20,8 +21,7 @@ public sealed class Widget : ThemedWindow
     public static readonly Vector4 White = MammetTheme.Text;
 
     private const ImGuiWindowFlags BaseFlags =
-        ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.AlwaysAutoResize |
-        ImGuiWindowFlags.NoFocusOnAppearing | ImGuiWindowFlags.NoNav | ImGuiWindowFlags.NoCollapse |
+        ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoFocusOnAppearing | ImGuiWindowFlags.NoNav | ImGuiWindowFlags.NoCollapse |
         ImGuiWindowFlags.NoDocking;
 
     private readonly Plugin plugin;
@@ -29,6 +29,12 @@ public sealed class Widget : ThemedWindow
 
     /// <summary>Hidden with × until this time (the next reset).</summary>
     public DateTime? DismissedUntilUtc { get; set; }
+
+    /// <summary>Hidden with × right now (shown again at the reset, or by <see cref="Restore"/>).</summary>
+    public bool Dismissed => DismissedUntilUtc is { } until && DateTime.UtcNow < until;
+
+    /// <summary>Undoes ×.</summary>
+    public void Restore() => DismissedUntilUtc = null;
 
     public Widget(Plugin plugin, MainWindow mainWindow) : base("Allied societies###SocietyMammetWidget", BaseFlags)
     {
@@ -39,6 +45,8 @@ public sealed class Widget : ThemedWindow
         DisableWindowSounds = true;
         Position = new Vector2(80, 620);
         PositionCondition = ImGuiCond.FirstUseEver;
+        // No size until first use: ImGui fits the first frame to the contents, then it's yours to resize.
+        SizeConstraints = new WindowSizeConstraints { MinimumSize = new Vector2(220, 60), MaximumSize = new Vector2(1600, 1400) };
     }
 
     public override bool DrawConditions()
@@ -47,7 +55,7 @@ public sealed class Widget : ThemedWindow
         var s = plugin.State;
         if (!c.ShowWidget || !Plugin.ClientState.IsLoggedIn || !s.Valid)
             return false;
-        if (DismissedUntilUtc is { } until && DateTime.UtcNow < until)
+        if (Dismissed)
             return false;
         if (c.HideWhenSpent && s.AllSpent)
             return false;
@@ -67,7 +75,7 @@ public sealed class Widget : ThemedWindow
         base.PreDraw();
         Flags = BaseFlags;
         if (plugin.Config.WidgetLocked)
-            Flags |= ImGuiWindowFlags.NoMove;
+            Flags |= ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoResize;
         BgAlpha = plugin.Config.WidgetOpacity;
     }
 
@@ -95,7 +103,7 @@ public sealed class Widget : ThemedWindow
         if (ImGui.SmallButton("×"))
             DismissedUntilUtc = s.NextResetUtc;
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Hide until the daily reset. '/asq widget' turns the widget off.");
+            ImGui.SetTooltip("Hide until the daily reset. Bring it back sooner with '/asq widget' or the button in /asq.");
 
         ImGui.Separator();
         PlanView.Draw(plugin, detailed: false);

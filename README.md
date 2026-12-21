@@ -48,7 +48,8 @@ Rested XP, buffs or an Armoury Bonus (if they apply to quests) end up in the rec
 - Reputation-only societies (crafting, gathering, and combat before Pixies) at max rank are marked finished and hidden by default. XP societies at max rank stay listed.
 - Hover a society for its type, quest level band and quest-giver. Click it to flag the quest-giver on the map. Dragging the widget by a row doesn't count as a click.
 - **Click to travel** (Settings, off by default): clicking a society in the plan also switches to the planned class's gearset (exact class/job first, else a job sharing its level) and teleports to the aetheryte nearest the quest-giver. The teleport is skipped if you're already in the zone and nearer than the aetheryte, not attuned, or the gearset change fails. In combat, in duties, or while casting or occupied, a click only flags. The tooltip says what a click will do, and right-click always flags only.
-- Hides once today's allowances are spent and nothing is left in your journal, and in duties, combat and cutscenes (each configurable). **×** hides it until the reset.
+- Hides once today's allowances are spent and nothing is left in your journal, and in duties, combat and cutscenes (each configurable). **×** hides it until the reset; bring it back sooner with `/asq widget` or the **Show the widget again** button in `/asq`.
+- Drag its edges or corners to resize it (a size too small for the plan scrolls). **Lock widget position and size** in Settings stops both moving and resizing.
 - Server info bar: `ASQ 9/12`. Click it to open the window.
 
 **`/asq` window:**
@@ -59,7 +60,7 @@ Rested XP, buffs or an Armoury Bonus (if they apply to quests) end up in the rec
 - **Checks:** the raw values the plugin reads: allowances, accepted count, rank and reputation from PlayerState next to QuestManager's raw `BeastReputation` entries, every `DailyQuests` entry with its flags, class levels, and the current class's XP slot, level and XP (plus how many turn-ins the fallback rule found). Compare with **Journal → Allied Societies** to confirm the reads.
 - **Settings:** plan mode, widget options, click to travel, show locked societies, show finished crafting/gathering societies, latest expansion first, server info bar, list every society in the widget, spend leftover allowances on combat societies with no XP.
 
-`/asq widget` turns the widget on or off. `/asq xp`, `/asq rep` and `/asq mode` change the plan mode.
+`/asq widget` brings back a widget closed with ×, or else turns the widget on or off. `/asq xp`, `/asq rep` and `/asq mode` change the plan mode.
 
 ## Language support
 

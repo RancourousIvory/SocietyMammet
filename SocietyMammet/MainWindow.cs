@@ -80,8 +80,20 @@ public sealed class MainWindow : ThemedWindow
         ImGui.TextWrapped("Order: combat societies where one of your combat classes is inside the quests' XP band, highest level first (each with your highest "
             + "combat class inside that band), then crafting/gathering societies below max rank, newest expansion first"
             + (plugin.Config.FillWithCombat ? ", then combat societies for reputation or currency." : "."));
+        DrawWidgetRestore();
         ImGui.Separator();
         PlanView.Draw(plugin, detailed: true);
+    }
+
+    /// <summary>A button to undo the widget's × (otherwise hidden until the reset).</summary>
+    private void DrawWidgetRestore()
+    {
+        if (!plugin.Config.ShowWidget || !plugin.Widget.Dismissed)
+            return;
+        if (ImGui.Button("Show the widget again"))
+            plugin.Widget.Restore();
+        ImGui.SameLine();
+        ImGui.TextColored(Widget.Grey, "Closed with ×, it comes back at the reset. Also: /asq widget.");
     }
 
     private void DrawSocieties()
@@ -223,8 +235,20 @@ public sealed class MainWindow : ThemedWindow
             ImGui.SetTooltip("Every society from the newest expansion (Dawntrail: Pelupelu, Mamool Ja, Yok Huy) below max rank goes first, "
                 + "XP or not. The allowances left follow the mode's usual order: in Leveling, the next XP society (e.g. Arkasodara).");
         ImGui.Separator();
-        changed |= ImGui.Checkbox("Show the widget", ref c.ShowWidget);
-        changed |= ImGui.Checkbox("Lock widget position", ref c.WidgetLocked);
+        if (ImGui.Checkbox("Show the widget", ref c.ShowWidget))
+        {
+            plugin.Widget.Restore();
+            changed = true;
+        }
+        if (c.ShowWidget && plugin.Widget.Dismissed)
+        {
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Show it again (closed with ×)"))
+                plugin.Widget.Restore();
+        }
+        changed |= ImGui.Checkbox("Lock widget position and size", ref c.WidgetLocked);
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Unlocked, drag the widget's edges or corners to resize it.");
         var opacity = c.WidgetOpacity;
         if (ImGui.SliderFloat("Widget background", ref opacity, 0f, 1f))
         {
