@@ -228,6 +228,7 @@ public static class Planner
             .ThenBy(x => x.S.Id)
             .ToList();
 
+        var deferred = new List<(int Index, Society S, SocietyState St, CombatClass C, int Lvl, int? Days, string XpToo, string Next)>();
         foreach (var (s, st, days, _, rankUp) in left)
         {
             var pick = RepClass(data, input, s, st.Rank);
@@ -240,10 +241,24 @@ public static class Planner
             var (c, lvl) = pick.Value;
             var xpToo = s.GivesXp && lvl >= s.QuestLevel && lvl <= s.LevelMax && lvl < input.LevelCap ? " · XP too" : "";
             var next = data.RankName(st.Rank + 1);
+            var full = Open(st) + SocietyData.QuestsPerSocietyPerDay; // today's quests plus the 3 the rank-up quest opens
+            // A rank-up day's 3 bonus quests exist only that day. When the allowances left can't take all of them
+            // (2026-12-22: Vanu Vanu got the last 3 after the Dawntrail societies), leave the rank-up for a day with
+            // room: a full bar waits, and the allowances go to the societies below. If nobody else uses them, the
+            // society gets them back after the loop.
+            if (rankUp == RankUp.Ready && budget < full)
+            {
+                deferred.Add((rows.Count, s, st, c, lvl, days, xpToo, next));
+                rows.Add(new PlanRow(s, PlanTier.CraftGather, st.Done, st.Accepted, 0, c, lvl, 0, 0,
+                    $"bar full: rank-up quest to {next} waits for a day with {full} allowances free (3 bonus quests that day)",
+                    DaysToMax: days, Latest: First(s)));
+                continue;
+            }
             var take = Take(rankUp switch
             {
-                // Today's quests plus the 3 the rank-up quest opens.
-                RankUp.Ready or RankUp.Today => Open(st) + SocietyData.QuestsPerSocietyPerDay,
+                RankUp.Ready => full,
+                // Bonus only if all 3 fit; otherwise just fill the bar and do the rank-up quest on a later day.
+                RankUp.Today => budget >= full ? full : Open(st),
                 // Bar full at the rank below max: only the rank-up quest is left, and max rank opens no bonus.
                 RankUp.ToMax => 0,
                 _ => Open(st),
@@ -251,18 +266,34 @@ public static class Planner
             // The notes say what the allowances left can actually do.
             var today = rankUp;
             var fill = QuestsToFill(data, s, st);
+            var waits = false;
             if (rankUp == RankUp.Today && take + st.Accepted < fill)
                 today = RankUp.None; // not enough allowances left to fill the bar today
-            var bonus = Math.Max(0, take - Open(st));
+            else if (rankUp == RankUp.Today && take < full)
+            {
+                today = RankUp.None; // fills the bar, but no room for the bonus: rank-up quest another day
+                waits = true;
+            }
             var note = today switch
             {
-                RankUp.Ready => $"rank-up quest to {next} first" + (take + st.Accepted > 0 ? $", then {take + st.Accepted} quest{(take + st.Accepted == 1 ? "" : "s")}" : ""),
-                RankUp.Today => $"rank-up day: {fill} quest{(fill == 1 ? "" : "s")}, rank-up quest to {next}" + (bonus > 0 ? $", then {bonus} bonus" : ""),
+                RankUp.Ready => ReadyNote(next, take + st.Accepted),
+                RankUp.Today => $"rank-up day: {fill} quest{(fill == 1 ? "" : "s")}, rank-up quest to {next}, then 3 bonus",
                 RankUp.ToMax => $"rank-up quest to {next}: no more dailies needed",
-                _ => "",
+                _ => waits ? $"fills the bar: rank-up quest to {next} on a day with 6 allowances free" : "",
             };
             rows.Add(new PlanRow(s, PlanTier.CraftGather, st.Done, st.Accepted, take, c, lvl, 0, 0, (note + xpToo).TrimStart(' ', '·'),
                 DaysToMax: days, RankUpToday: today != RankUp.None, Latest: First(s)));
+        }
+        // Deferred rank-ups: allowances nobody below used go back to them, in plan order.
+        foreach (var d in deferred)
+        {
+            if (budget == 0)
+            {
+                blocked.Add(rows[d.Index]);
+                continue;
+            }
+            var take = Take(Open(d.St) + SocietyData.QuestsPerSocietyPerDay);
+            rows[d.Index] = rows[d.Index] with { ToTake = take, RankUpToday = true, Note = (ReadyNote(d.Next, take + d.St.Accepted) + d.XpToo).TrimStart(' ', '·') };
         }
         rows = rows.Where(r => r.ToTake > 0 || r.Accepted > 0 || r.Done > 0 || r.RankUpToday).ToList();
 
@@ -292,6 +323,9 @@ public static class Planner
                               / (double)SocietyData.AllowancesPerDay));
         return new Plan(rows, budget, blocked, PlanMode.Reputation, allMax, left.Count + locked.Count);
     }
+
+    private static string ReadyNote(string next, int quests) =>
+        $"rank-up quest to {next} first" + (quests > 0 ? $", then {quests} quest{(quests == 1 ? "" : "s")}" : "");
 
     /// <summary>"unlock: Hippos Born to Run (Lv 80)", "next: A Budding Adventure (Lv 80) · in journal", "main scenario: Endwalker".</summary>
     public static string UnlockNote(UnlockStep step) =>

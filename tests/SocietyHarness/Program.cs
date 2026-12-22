@@ -239,6 +239,22 @@ Console.WriteLine("== Latest expansion first");
     Expect($"reputation off: most days first, Dawntrail not first: {Taken(repOff)}", !repOff.Rows[0].Latest);
 }
 
+// 2026-12-22: Dawntrail first takes 9, Vanu Vanu's bar is full with 3 allowances left: its rank-up waits, the 3 go elsewhere.
+Console.WriteLine("== Rank-up that doesn't fit waits");
+{
+    var ranks = new Dictionary<uint, int> { [1]=1,[2]=2,[3]=1,[4]=1,[5]=6,[6]=4,[7]=4,[8]=4,[9]=6,[10]=6,[11]=5,[12]=8,[13]=8,[14]=8,[15]=8,[16]=4,[17]=4,[18]=3,[19]=3,[20]=3 };
+    var states = data.Societies.ToDictionary(s => s.Id, s => new SocietyState { Rank = ranks[s.Id], Reputation = s.Name == "Vanu Vanu" ? 990 : 0, Needed = s.Name == "Vanu Vanu" ? 990 : (ranks[s.Id] >= s.MaxRank ? 0 : 510) });
+    var plan = Planner.Build(data, new PlanInput(12, id => states.GetValueOrDefault(id), _ => 100, 100, Mode: PlanMode.Reputation, LatestFirst: true));
+    foreach (var r in plan.Rows) Console.WriteLine($"  {(r.Latest ? "*" : " ")} {r.Society.Name,-11} take {r.ToTake}  {r.Note}");
+    foreach (var b in plan.Blocked) Console.WriteLine($"  skipped {b.Society.Name}: {b.Note}");
+    Expect("Dawntrail 3 x 3, then 3 to another society, not Vanu Vanu",
+        plan.Rows.Take(3).All(r => r.Latest && r.ToTake == 3) && plan.Rows.Sum(r => r.ToTake) == 12
+        && plan.Rows.All(r => r.Society.Name != "Vanu Vanu") && plan.Blocked.Any(b => b.Society.Name == "Vanu Vanu" && b.Note.Contains("waits")));
+    var noDt = Planner.Build(data, new PlanInput(12, id => states.GetValueOrDefault(id), _ => 100, 100, Mode: PlanMode.Reputation));
+    Expect($"without Dawntrail first: Vanu Vanu's rank-up day goes first with 6 -> {noDt.Rows[0].Society.Name} {noDt.Rows[0].ToTake}",
+        noDt.Rows[0] is { ToTake: 6, RankUpToday: true } && noDt.Rows[0].Society.Name == "Vanu Vanu");
+}
+
 // Rank-up days in Reputation mode: 6 quests (3, rank-up quest, 3 bonus), planned first; none for the rank-up to max.
 Console.WriteLine("== Rank-up days (Reputation mode)");
 {
@@ -267,13 +283,20 @@ Console.WriteLine("== Rank-up days (Reputation mode)");
     Expect($"ranked up earlier today, 3 done: 3 bonus left -> {p2.Rows.FirstOrDefault()?.ToTake}", p2.Rows.FirstOrDefault() is { ToTake: 3 });
     Expect("days count today's bonus quests", data.DaysToMax(dwf, 6, 0, 1320, 3, 1) == data.DaysToMax(dwf, 6, 0, 1320, 0) );
     // Notes and flags follow the allowances left, and quests already in the journal count toward the bar.
+    void PlanResult(SocietyState st, int allowances, out Plan p) => p = Planner.Build(data, new PlanInput(allowances, id => id == dwf.Id ? st : Maxed(data.ById[id]), _ => 100, 100, Mode: PlanMode.Reputation));
     PlanRow? One(SocietyState st, int allowances) => Planner.Build(data, new PlanInput(allowances, id => id == dwf.Id ? st : Maxed(data.ById[id]), _ => 100, 100, Mode: PlanMode.Reputation)).Rows.FirstOrDefault();
-    var ready0 = One(new SocietyState { Rank = 5, Reputation = 990, Needed = 990 }, 0);
-    Expect($"bar full, no allowances: only the rank-up quest -> {ready0?.Note}", ready0 is { ToTake: 0, RankUpToday: true } && !ready0.Note.Contains("then"));
+    PlanResult(new SocietyState { Rank = 5, Reputation = 990, Needed = 990 }, 0, out var ready0);
+    Expect($"bar full, no allowances: rank-up quest waits -> {ready0.Blocked.FirstOrDefault()?.Note}",
+        ready0.Rows.Count == 0 && ready0.Blocked.FirstOrDefault()?.Note.Contains("waits") == true);
+    PlanResult(new SocietyState { Rank = 5, Reputation = 990, Needed = 990 }, 3, out var ready3);
+    Expect($"bar full, 3 allowances and nobody else: they go back to it -> {ready3.Rows.FirstOrDefault()?.Note}",
+        ready3.Rows.FirstOrDefault() is { ToTake: 3, RankUpToday: true });
     var short1 = One(new SocietyState { Rank = 5, Reputation = 900, Needed = 990 }, 1);
     Expect("2 quests to fill, 1 allowance: not a rank-up day", short1 is { ToTake: 1, RankUpToday: false, Note: "" });
     var four = One(new SocietyState { Rank = 5, Reputation = 900, Needed = 990 }, 4);
-    Expect($"4 allowances: 1 bonus -> {four?.Note}", four is { ToTake: 4, RankUpToday: true } && four.Note.EndsWith("then 1 bonus"));
+    Expect($"4 allowances: fill the bar, no partial bonus -> {four?.Note}", four is { ToTake: 3, RankUpToday: false } && four.Note.Contains("6 allowances"));
+    var six = One(new SocietyState { Rank = 5, Reputation = 900, Needed = 990 }, 6);
+    Expect($"6 allowances: rank-up day, 3 bonus -> {six?.Note}", six is { ToTake: 6, RankUpToday: true } && six.Note.EndsWith("then 3 bonus"));
     var journal = One(new SocietyState { Rank = 5, Reputation = 900, Needed = 990, Accepted = 3 }, 9);
     Expect("3 accepted quests fill the bar: rank-up day, 3 bonus to take", journal is { ToTake: 3, RankUpToday: true });
     Expect("a rank with no known requirement gives no estimate", data.DaysToMax(dwf, 99, 0, 0, 0) == null && data.StartRank(dwf.Id) == 3);
