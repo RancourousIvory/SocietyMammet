@@ -221,7 +221,16 @@ public static class Planner
             // Then most days to max rank first, so the last society finishes soonest.
             // Latest expansion first (setting), ahead of rank-up days elsewhere.
             .OrderBy(x => First(x.S) ? 0 : 1)
-            .ThenBy(x => x.RankUp switch { RankUp.Ready => 0, RankUp.Today => 1, RankUp.ToMax => 2, _ => 3 })
+            // Bonus quests from a rank-up earlier today exist only today (2026-12-23: Pelupelu ranked up after 3 quests
+            // and its 3 bonus quests lost out to Yok Huy), so they go with the rank-up days.
+            .ThenBy(x => x.RankUp switch
+            {
+                RankUp.Ready => 0,
+                _ when BonusLeft(x.St) => 0,
+                RankUp.Today => 1,
+                RankUp.ToMax => 2,
+                _ => 3,
+            })
             .ThenByDescending(x => x.Days ?? -1)
             .ThenByDescending(x => x.Quests ?? -1)
             .ThenByDescending(x => x.S.Expansion)
@@ -279,7 +288,8 @@ public static class Planner
                 RankUp.Ready => ReadyNote(next, take + st.Accepted),
                 RankUp.Today => $"rank-up day: {fill} quest{(fill == 1 ? "" : "s")}, rank-up quest to {next}, then 3 bonus",
                 RankUp.ToMax => $"rank-up quest to {next}: no more dailies needed",
-                _ => waits ? $"fills the bar: rank-up quest to {next} on a day with 6 allowances free" : "",
+                _ => waits ? $"fills the bar: rank-up quest to {next} on a day with 6 allowances free"
+                    : BonusLeft(st) ? "bonus quests from today's rank-up: today only" : "",
             };
             rows.Add(new PlanRow(s, PlanTier.CraftGather, st.Done, st.Accepted, take, c, lvl, 0, 0, (note + xpToo).TrimStart(' ', '·'),
                 DaysToMax: days, RankUpToday: today != RankUp.None, Latest: First(s)));
@@ -415,6 +425,9 @@ public static class Planner
         }
         return level >= exitLevel ? days : null;
     }
+
+    /// <summary>A rank-up earlier today opened bonus quests that are still open (they vanish at the reset).</summary>
+    private static bool BonusLeft(SocietyState st) => st.RankUpsToday > 0 && st.Done + st.Accepted < st.Cap && Open(st) > 0;
 
     private static int Open(SocietyState st) => Math.Max(0, st.Cap - st.Done - st.Accepted);
 

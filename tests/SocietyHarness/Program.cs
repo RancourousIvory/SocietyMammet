@@ -255,6 +255,24 @@ Console.WriteLine("== Rank-up that doesn't fit waits");
         noDt.Rows[0] is { ToTake: 6, RankUpToday: true } && noDt.Rows[0].Society.Name == "Vanu Vanu");
 }
 
+// 2026-12-23: Pelupelu ranked up after 3 quests; its 3 bonus quests (today only) stay ahead of Yok Huy.
+Console.WriteLine("== Bonus quests after a rank-up today");
+{
+    var ranks = new Dictionary<uint, int> { [1]=1,[2]=2,[3]=1,[4]=1,[5]=6,[6]=4,[7]=4,[8]=4,[9]=6,[10]=6,[11]=5,[12]=8,[13]=8,[14]=8,[15]=8,[16]=4,[17]=4,[18]=3,[19]=3,[20]=3 };
+    var gain = data.RepAt(data.Societies.First(s => s.Name == "Pelupelu").Id, 3);
+    var st = data.Societies.ToDictionary(s => s.Id, s => s.Name switch
+    {
+        "Pelupelu" => new SocietyState { Rank = 4, Reputation = 0, Needed = 900, Done = 3, RankUpsToday = 1 },
+        "Mamool Ja" => new SocietyState { Rank = 3, Reputation = 510 - 3 * gain, Needed = 510 },
+        _ => new SocietyState { Rank = ranks[s.Id], Reputation = 0, Needed = ranks[s.Id] >= s.MaxRank ? 0 : 510 },
+    });
+    var plan = Planner.Build(data, new PlanInput(9, id => st.GetValueOrDefault(id), _ => 100, 100, Mode: PlanMode.Reputation, LatestFirst: true));
+    foreach (var r in plan.Rows) Console.WriteLine($"  {r.Society.Name,-11} done {r.Done} take {r.ToTake} {r.Note}");
+    Expect("Pelupelu's 3 bonus quests and Mamool Ja's rank-up day use the 9 left, Yok Huy waits",
+        plan.Rows.First(r => r.Society.Name == "Pelupelu").ToTake == 3 && plan.Rows.First(r => r.Society.Name == "Mamool Ja").ToTake == 6
+        && plan.Rows.All(r => r.Society.Name != "Yok Huy" || r.ToTake == 0));
+}
+
 // Rank-up days in Reputation mode: 6 quests (3, rank-up quest, 3 bonus), planned first; none for the rank-up to max.
 Console.WriteLine("== Rank-up days (Reputation mode)");
 {
