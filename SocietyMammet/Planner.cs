@@ -237,6 +237,7 @@ public static class Planner
             .ThenBy(x => x.S.Id)
             .ToList();
 
+        var realigned = new List<(int Index, SocietyState St)>();
         var deferred = new List<(int Index, Society S, SocietyState St, CombatClass C, int Lvl, int? Days, string XpToo, string Next)>();
         foreach (var (s, st, days, _, rankUp) in left)
         {
@@ -263,18 +264,28 @@ public static class Planner
                     DaysToMax: days, Latest: First(s)));
                 continue;
             }
+            var fill = QuestsToFill(data, s, st);
+            // 3-a-day cycle (2026-12-27): when a bar takes a number of quests that isn't a whole number of 3-quest days
+            // (510 / 60 = 9 is, 990 / 50 = 20 isn't), do fewer today so that from tomorrow every day is 3 and the bar
+            // fills on a day's 3rd quest: accept 3, turn in 3, rank-up quest, 3 bonus. Not before the rank-up to max
+            // rank (it opens no bonus). The allowances saved go to the societies below, or back here if nobody needs them.
+            var aligned = Open(st);
+            if (rankUp == RankUp.None && !BonusLeft(st) && st.Rank + 1 < s.MaxRank && st.Needed > 0 && fill > 0 && fill != int.MaxValue)
+                aligned = AlignedTake(fill, st);
             var take = Take(rankUp switch
             {
                 RankUp.Ready => full,
-                // Bonus only if all 3 fit; otherwise just fill the bar and do the rank-up quest on a later day.
-                RankUp.Today => budget >= full ? full : Open(st),
+                // Bonus only if all 3 fit; otherwise just fill the bar (no more: rep past a full bar is lost)
+                // and do the rank-up quest on a later day.
+                RankUp.Today => budget >= full ? full : Math.Min(Open(st), Math.Max(0, fill - st.Accepted)),
                 // Bar full at the rank below max: only the rank-up quest is left, and max rank opens no bonus.
                 RankUp.ToMax => 0,
-                _ => Open(st),
+                _ => aligned,
             });
+            if (aligned < Open(st))
+                realigned.Add((rows.Count, st));
             // The notes say what the allowances left can actually do.
             var today = rankUp;
-            var fill = QuestsToFill(data, s, st);
             var waits = false;
             if (rankUp == RankUp.Today && take + st.Accepted < fill)
                 today = RankUp.None; // not enough allowances left to fill the bar today
@@ -289,10 +300,21 @@ public static class Planner
                 RankUp.Today => $"rank-up day: {fill} quest{(fill == 1 ? "" : "s")}, rank-up quest to {next}, then 3 bonus",
                 RankUp.ToMax => $"rank-up quest to {next}: no more dailies needed",
                 _ => waits ? $"fills the bar: rank-up quest to {next} on a day with 6 allowances free"
-                    : BonusLeft(st) ? "bonus quests from today's rank-up: today only" : "",
+                    : BonusLeft(st) ? "bonus quests from today's rank-up: today only"
+                    : aligned < Open(st) ? CycleNote(aligned + st.Accepted) : "",
             };
             rows.Add(new PlanRow(s, PlanTier.CraftGather, st.Done, st.Accepted, take, c, lvl, 0, 0, (note + xpToo).TrimStart(' ', '·'),
                 DaysToMax: days, RankUpToday: today != RankUp.None, Latest: First(s)));
+        }
+        // Realigned societies: allowances nobody below used go back to them (an unused allowance is worse than a day out of step).
+        foreach (var (index, rst) in realigned)
+        {
+            if (budget == 0)
+                break;
+            var r = rows[index];
+            var more = Take(Open(rst) - r.ToTake);
+            if (more > 0)
+                rows[index] = r with { ToTake = r.ToTake + more, Note = r.Note.Replace(CycleNote(r.ToTake + rst.Accepted), "").Trim(' ', '·') };
         }
         // Deferred rank-ups: allowances nobody below used go back to them, in plan order.
         foreach (var d in deferred)
@@ -333,6 +355,22 @@ public static class Planner
                               / (double)SocietyData.AllowancesPerDay));
         return new Plan(rows, budget, blocked, PlanMode.Reputation, allMax, left.Count + locked.Count);
     }
+
+    /// <summary>
+    /// Quests to take today (beyond those already accepted) so that the quests left to fill the bar afterwards are a
+    /// whole number of 3-quest days: the most that does it within today's quests, else none.
+    /// </summary>
+    public static int AlignedTake(int fill, SocietyState st)
+    {
+        var most = st.Accepted + Open(st);
+        for (var x = Math.Min(most, fill); x >= st.Accepted; x--)
+            if ((fill - x) % SocietyData.QuestsPerSocietyPerDay == 0)
+                return x - st.Accepted;
+        return 0;
+    }
+
+    private static string CycleNote(int today) =>
+        $"{today} today to get on a 3-a-day cycle (the bar then fills on a day's 3rd quest)";
 
     private static string ReadyNote(string next, int quests) =>
         $"rank-up quest to {next} first" + (quests > 0 ? $", then {quests} quest{(quests == 1 ? "" : "s")}" : "");

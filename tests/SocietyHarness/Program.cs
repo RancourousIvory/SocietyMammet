@@ -23,6 +23,20 @@ foreach (var g in data.CombatClasses.GroupBy(c => c.Role).OrderBy(g => g.Key))
     Console.WriteLine($"  {g.Key,-14} {string.Join(" ", g.Select(c => c.Abbreviation))}");
 
 
+if (Environment.GetEnvironmentVariable("REPDUMP") != null)
+{
+    var gd = new GameData(sqpack);
+    var qsheet = gd.GetExcelSheet<Lumina.Excel.Sheets.Quest>()!;
+    foreach (var g in qsheet.Where(q => q.BeastTribe.RowId != 0 && q.IsRepeatable).GroupBy(q => q.BeastTribe.RowId).OrderBy(g => g.Key))
+    {
+        var name = data.ById.TryGetValue(g.Key, out var so) ? so.Name : g.Key.ToString();
+        Console.WriteLine($"{g.Key,2} {name}: " + string.Join("  ", g.GroupBy(q => (int)q.BeastReputationRank.RowId).OrderBy(x => x.Key)
+            .Select(x => $"r{x.Key}:[" + string.Join(",", x.GroupBy(q => (int)q.ReputationReward).OrderBy(y => y.Key).Select(y => $"{y.Key}x{y.Count()}")) + "]")));
+    }
+    Console.WriteLine("Required: " + string.Join(", ", data.RankRequired.OrderBy(k => k.Key).Select(k => $"{k.Key}:{k.Value}")));
+    return;
+}
+
 // Estimated XP per quest at both ends of each XP band.
 Console.WriteLine();
 Console.WriteLine("Estimated XP per quest (ScaledQuestXP x QuestExpModifier x ExpFactor / 100):");
@@ -227,7 +241,7 @@ Console.WriteLine("== Latest expansion first");
 
     var lvl = data.Societies.ToDictionary(s => s.Id, s => s.Name switch
     {
-        "Mamool Ja" or "Yok Huy" => new SocietyState { Rank = 6, Reputation = 0, Needed = 1320 },   // few days left
+        "Mamool Ja" or "Yok Huy" => new SocietyState { Rank = 6, Reputation = 240, Needed = 1320 },   // few days left, 18 quests: in step
         "Loporrits" or "Omicrons" or "Arkasodara" => new SocietyState { Rank = 1, Reputation = 0, Needed = 5000 }, // many days left, no rank-up today
         _ => Maxed(s),
     });
@@ -273,6 +287,29 @@ Console.WriteLine("== Bonus quests after a rank-up today");
         && plan.Rows.All(r => r.Society.Name != "Yok Huy" || r.ToTake == 0));
 }
 
+// 2026-12-27: 3-a-day cycle. A bar that needs a number of quests that isn't a multiple of 3 gets fewer today.
+Console.WriteLine("== 3-a-day cycle");
+{
+    Expect("20 to fill, fresh day: 2 today (18 left)", Planner.AlignedTake(20, new SocietyState { Rank = 5, Needed = 990 }) == 2);
+    Expect("22 to fill: 1 today", Planner.AlignedTake(22, new SocietyState { Rank = 5, Needed = 990 }) == 1);
+    Expect("21 to fill: 3 today (in step)", Planner.AlignedTake(21, new SocietyState { Rank = 5, Needed = 990 }) == 3);
+    Expect("20 still to fill, 1 done today: 2 more (18 left)", Planner.AlignedTake(20, new SocietyState { Rank = 5, Needed = 990, Done = 1 }) == 2);
+    Expect("20 to fill, 1 accepted: 1 more", Planner.AlignedTake(20, new SocietyState { Rank = 5, Needed = 990, Accepted = 1 }) == 1);
+    var moo = data.Societies.First(s => s.Name == "Moogles");
+    var others = new[] { "Loporrits", "Omicrons", "Qitari", "Dwarves" };
+    // Moogles Respected (990 at 50 a quest = 20 quests), plus four in-step societies to take the allowances it frees.
+    var st = data.Societies.ToDictionary(s => s.Id, s => s.Name == "Moogles" ? new SocietyState { Rank = 5, Reputation = 0, Needed = 990 }
+        : others.Contains(s.Name) ? new SocietyState { Rank = 4, Reputation = 0, Needed = 720 } : Maxed(s));
+    var plan = Planner.Build(data, new PlanInput(12, id => st.GetValueOrDefault(id), _ => 100, 100, Mode: PlanMode.Reputation));
+    foreach (var r in plan.Rows) Console.WriteLine($"  {r.Society.Name,-11} take {r.ToTake}  {r.Note}");
+    var m = plan.Rows.FirstOrDefault(r => r.Society.Name == "Moogles");
+    Expect($"Moogles 20 to fill: 2 today, the 10 others to the rest -> {m?.ToTake} {m?.Note}", m is { ToTake: 2 } && m.Note.Contains("3-a-day") && plan.Rows.Sum(r => r.ToTake) == 12);
+    var alone = Planner.Build(data, new PlanInput(12, id => id == moo.Id ? new SocietyState { Rank = 5, Reputation = 0, Needed = 990 } : Maxed(data.ById[id]), _ => 100, 100, Mode: PlanMode.Reputation));
+    Expect($"Moogles alone: allowances nobody else needs go back -> {alone.Rows.FirstOrDefault()?.ToTake}", alone.Rows.FirstOrDefault() is { ToTake: 3 });
+    var sworn = Planner.Build(data, new PlanInput(12, id => id == moo.Id ? new SocietyState { Rank = 7, Reputation = 0, Needed = 1730 } : Maxed(data.ById[id]), _ => 100, 100, Mode: PlanMode.Reputation));
+    Expect("rank before max: no realigning (no bonus at the last rank-up)", sworn.Rows.FirstOrDefault() is { ToTake: 3, Note: "" });
+}
+
 // Rank-up days in Reputation mode: 6 quests (3, rank-up quest, 3 bonus), planned first; none for the rank-up to max.
 Console.WriteLine("== Rank-up days (Reputation mode)");
 {
@@ -312,7 +349,7 @@ Console.WriteLine("== Rank-up days (Reputation mode)");
     var short1 = One(new SocietyState { Rank = 5, Reputation = 900, Needed = 990 }, 1);
     Expect("2 quests to fill, 1 allowance: not a rank-up day", short1 is { ToTake: 1, RankUpToday: false, Note: "" });
     var four = One(new SocietyState { Rank = 5, Reputation = 900, Needed = 990 }, 4);
-    Expect($"4 allowances: fill the bar, no partial bonus -> {four?.Note}", four is { ToTake: 3, RankUpToday: false } && four.Note.Contains("6 allowances"));
+    Expect($"4 allowances: fill the bar (2 quests, no more), no partial bonus -> {four?.ToTake} {four?.Note}", four is { ToTake: 2, RankUpToday: false } && four.Note.Contains("6 allowances"));
     var six = One(new SocietyState { Rank = 5, Reputation = 900, Needed = 990 }, 6);
     Expect($"6 allowances: rank-up day, 3 bonus -> {six?.Note}", six is { ToTake: 6, RankUpToday: true } && six.Note.EndsWith("then 3 bonus"));
     var journal = One(new SocietyState { Rank = 5, Reputation = 900, Needed = 990, Accepted = 3 }, 9);
