@@ -237,6 +237,27 @@ public static class Planner
             .ThenBy(x => x.S.Id)
             .ToList();
 
+        // Lookahead (2026-12-29): the day each society's bar should fill at 3 a day (0 = today) and what that rank-up day
+        // costs: the quests that fill the bar plus 3 bonus. Aligning a society to 3 a day makes its rank-up day cost 6,
+        // so it's only done when that day still fits in 12 allowances (three aligned rank-ups on one day would need 18).
+        var dayCost = new Dictionary<int, int>();
+        var forecast = new Dictionary<uint, (int Day, int Cost)>();
+        foreach (var (s, st, _, _, rankUp) in left)
+        {
+            if (rankUp == RankUp.ToMax || st.Needed <= 0 || st.Rank + 1 >= s.MaxRank)
+                continue;
+            var f = QuestsToFill(data, s, st);
+            if (f == int.MaxValue)
+                continue;
+            var cap0 = st.Accepted + Open(st);
+            var (day, cost) = rankUp == RankUp.Ready ? (0, SocietyData.QuestsPerSocietyPerDay)
+                : f <= cap0 ? (0, Math.Max(0, f - st.Accepted) + SocietyData.QuestsPerSocietyPerDay)
+                : ((f - cap0 + 2) / 3, f - cap0 - 3 * ((f - cap0 + 2) / 3 - 1) + SocietyData.QuestsPerSocietyPerDay);
+            forecast[s.Id] = (day, cost);
+            dayCost[day] = dayCost.GetValueOrDefault(day) + cost;
+        }
+
+        var extras = new List<(int Index, int More)>();
         var realigned = new List<(int Index, SocietyState St)>();
         var deferred = new List<(int Index, Society S, SocietyState St, CombatClass C, int Lvl, int? Days, string XpToo, string Next)>();
         foreach (var (s, st, days, _, rankUp) in left)
@@ -252,32 +273,55 @@ public static class Planner
             var xpToo = s.GivesXp && lvl >= s.QuestLevel && lvl <= s.LevelMax && lvl < input.LevelCap ? " · XP too" : "";
             var next = data.RankName(st.Rank + 1);
             var full = Open(st) + SocietyData.QuestsPerSocietyPerDay; // today's quests plus the 3 the rank-up quest opens
+            var fill = QuestsToFill(data, s, st);
+            // Rank up as early as possible (2026-12-29): a rank-up day needs the quests that fill the bar plus the 3
+            // bonus quests the rank-up opens (1 + 3 when the bar fills on the first quest), not all 6. The rest of the
+            // day's quests are ordinary ones and only get allowances after every other society has had its share.
+            var need = rankUp switch
+            {
+                RankUp.Ready => Math.Min(full, SocietyData.QuestsPerSocietyPerDay),
+                RankUp.Today => Math.Min(full, Math.Max(0, fill - st.Accepted) + SocietyData.QuestsPerSocietyPerDay),
+                _ => 0,
+            };
             // A rank-up day's 3 bonus quests exist only that day. When the allowances left can't take all of them
             // (2026-12-22: Vanu Vanu got the last 3 after the Dawntrail societies), leave the rank-up for a day with
             // room: a full bar waits, and the allowances go to the societies below. If nobody else uses them, the
             // society gets them back after the loop.
-            if (rankUp == RankUp.Ready && budget < full)
+            if (rankUp == RankUp.Ready && budget < need)
             {
                 deferred.Add((rows.Count, s, st, c, lvl, days, xpToo, next));
                 rows.Add(new PlanRow(s, PlanTier.CraftGather, st.Done, st.Accepted, 0, c, lvl, 0, 0,
-                    $"bar full: rank-up quest to {next} waits for a day with {full} allowances free (3 bonus quests that day)",
+                    $"bar full: rank-up quest to {next} waits for a day with {need} allowances free (3 bonus quests that day)",
                     DaysToMax: days, Latest: First(s)));
                 continue;
             }
-            var fill = QuestsToFill(data, s, st);
             // 3-a-day cycle (2026-12-27): when a bar takes a number of quests that isn't a whole number of 3-quest days
             // (510 / 60 = 9 is, 990 / 50 = 20 isn't), do fewer today so that from tomorrow every day is 3 and the bar
             // fills on a day's 3rd quest: accept 3, turn in 3, rank-up quest, 3 bonus. Not before the rank-up to max
             // rank (it opens no bonus). The allowances saved go to the societies below, or back here if nobody needs them.
             var aligned = Open(st);
             if (rankUp == RankUp.None && !BonusLeft(st) && st.Rank + 1 < s.MaxRank && st.Needed > 0 && fill > 0 && fill != int.MaxValue)
-                aligned = AlignedTake(fill, st);
+            {
+                var a = AlignedTake(fill, st);
+                if (a < aligned && forecast.TryGetValue(s.Id, out var fc))
+                {
+                    // Aligned, the bar fills on the 3rd quest of its rank-up day (same day): 6 that day instead of fc.Cost.
+                    var day = (fill - st.Accepted - a) / SocietyData.QuestsPerSocietyPerDay;
+                    var after = dayCost.GetValueOrDefault(day) - (day == fc.Day ? fc.Cost : 0) + 2 * SocietyData.QuestsPerSocietyPerDay;
+                    if (after <= SocietyData.AllowancesPerDay)
+                    {
+                        aligned = a;
+                        if (day == fc.Day)
+                            dayCost[day] = after;
+                    }
+                }
+            }
             var take = Take(rankUp switch
             {
-                RankUp.Ready => full,
-                // Bonus only if all 3 fit; otherwise just fill the bar (no more: rep past a full bar is lost)
+                RankUp.Ready => need,
+                // Fill quests + 3 bonus if they fit; otherwise just fill the bar (no more: rep past a full bar is lost)
                 // and do the rank-up quest on a later day.
-                RankUp.Today => budget >= full ? full : Math.Min(Open(st), Math.Max(0, fill - st.Accepted)),
+                RankUp.Today => budget >= need ? need : Math.Min(Open(st), Math.Max(0, fill - st.Accepted)),
                 // Bar full at the rank below max: only the rank-up quest is left, and max rank opens no bonus.
                 RankUp.ToMax => 0,
                 _ => aligned,
@@ -289,7 +333,7 @@ public static class Planner
             var waits = false;
             if (rankUp == RankUp.Today && take + st.Accepted < fill)
                 today = RankUp.None; // not enough allowances left to fill the bar today
-            else if (rankUp == RankUp.Today && take < full)
+            else if (rankUp == RankUp.Today && take < need)
             {
                 today = RankUp.None; // fills the bar, but no room for the bonus: rank-up quest another day
                 waits = true;
@@ -299,12 +343,24 @@ public static class Planner
                 RankUp.Ready => ReadyNote(next, take + st.Accepted),
                 RankUp.Today => $"rank-up day: {fill} quest{(fill == 1 ? "" : "s")}, rank-up quest to {next}, then 3 bonus",
                 RankUp.ToMax => $"rank-up quest to {next}: no more dailies needed",
-                _ => waits ? $"fills the bar: rank-up quest to {next} on a day with 6 allowances free"
+                _ => waits ? $"fills the bar: rank-up quest to {next} on a day with 3 allowances free after it"
                     : BonusLeft(st) ? "bonus quests from today's rank-up: today only"
                     : aligned < Open(st) ? CycleNote(aligned + st.Accepted) : "",
             };
+            if (today is RankUp.Ready or RankUp.Today && full > take)
+                extras.Add((rows.Count, full - take));
             rows.Add(new PlanRow(s, PlanTier.CraftGather, st.Done, st.Accepted, take, c, lvl, 0, 0, (note + xpToo).TrimStart(' ', '·'),
                 DaysToMax: days, RankUpToday: today != RankUp.None, Latest: First(s)));
+        }
+        // Rank-up days' ordinary quests (the rest of the day's 6), with whatever every other society left over.
+        foreach (var (index, more) in extras)
+        {
+            if (budget == 0)
+                break;
+            var r = rows[index];
+            var n = Take(more);
+            if (n > 0)
+                rows[index] = r with { ToTake = r.ToTake + n, Note = r.Note.Replace(", then 3 bonus", $", then {3 + n} more").Replace($"then {r.ToTake + r.Accepted} quest", $"then {r.ToTake + n + r.Accepted} quest") };
         }
         // Realigned societies: allowances nobody below used go back to them (an unused allowance is worse than a day out of step).
         foreach (var (index, rst) in realigned)
