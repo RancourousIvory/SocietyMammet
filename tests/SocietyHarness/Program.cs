@@ -93,13 +93,10 @@ if (Environment.GetEnvironmentVariable("SIM") != null)
     }
     var strategies = new (string Name, Func<int, Func<uint, SocietyState?>, Plan> P)[]
     {
-        ("v0.1.1.5: fill + 3, align with lookahead", (a, f) => Planner.Build(data, new PlanInput(a, f, _ => 100, 100, Mode: PlanMode.Reputation))),
-        ("fill + 3, align always", (a, f) => Planner.Build(data, new PlanInput(a, f, _ => 100, 100, Mode: PlanMode.Reputation, AlignLookahead: false))),
-        ("fill + 3, no alignment", (a, f) => Planner.Build(data, new PlanInput(a, f, _ => 100, 100, Mode: PlanMode.Reputation, Align: false))),
-        ("v0.1.1.4: needs 6, align always", (a, f) => Planner.Build(data, new PlanInput(a, f, _ => 100, 100, Mode: PlanMode.Reputation, AlignLookahead: false, RankUpNeedsSix: true))),
-        ("needs 6, no alignment", (a, f) => Planner.Build(data, new PlanInput(a, f, _ => 100, 100, Mode: PlanMode.Reputation, Align: false, RankUpNeedsSix: true))),
-        ("v0.1.1.5 + Dawntrail first", (a, f) => Planner.Build(data, new PlanInput(a, f, _ => 100, 100, Mode: PlanMode.Reputation, LatestFirst: true))),
-        ("needs 6, no alignment + Dawntrail first", (a, f) => Planner.Build(data, new PlanInput(a, f, _ => 100, 100, Mode: PlanMode.Reputation, Align: false, RankUpNeedsSix: true, LatestFirst: true))),
+        ("fill + 3 (current)", (a, f) => Planner.Build(data, new PlanInput(a, f, _ => 100, 100, Mode: PlanMode.Reputation))),
+        ("needs 6 or waits", (a, f) => Planner.Build(data, new PlanInput(a, f, _ => 100, 100, Mode: PlanMode.Reputation, RankUpNeedsSix: true))),
+        ("fill + 3 + Dawntrail first", (a, f) => Planner.Build(data, new PlanInput(a, f, _ => 100, 100, Mode: PlanMode.Reputation, LatestFirst: true))),
+        ("needs 6 + Dawntrail first", (a, f) => Planner.Build(data, new PlanInput(a, f, _ => 100, 100, Mode: PlanMode.Reputation, RankUpNeedsSix: true, LatestFirst: true))),
     };
     var seeds = Enumerable.Range(1, 40).ToList();
     var lb = new List<int>();
@@ -364,48 +361,6 @@ Console.WriteLine("== Bonus quests after a rank-up today");
     Expect("Pelupelu's 3 bonus quests and Mamool Ja's rank-up day use the 9 left, Yok Huy waits",
         plan.Rows.First(r => r.Society.Name == "Pelupelu").ToTake == 3 && plan.Rows.First(r => r.Society.Name == "Mamool Ja").ToTake == 6
         && plan.Rows.All(r => r.Society.Name != "Yok Huy" || r.ToTake == 0));
-}
-
-// 2026-12-27: 3-a-day cycle. A bar that needs a number of quests that isn't a multiple of 3 gets fewer today.
-Console.WriteLine("== 3-a-day cycle");
-{
-    Expect("20 to fill, fresh day: 2 today (18 left)", Planner.AlignedTake(20, new SocietyState { Rank = 5, Needed = 990 }) == 2);
-    Expect("22 to fill: 1 today", Planner.AlignedTake(22, new SocietyState { Rank = 5, Needed = 990 }) == 1);
-    Expect("21 to fill: 3 today (in step)", Planner.AlignedTake(21, new SocietyState { Rank = 5, Needed = 990 }) == 3);
-    Expect("20 still to fill, 1 done today: 2 more (18 left)", Planner.AlignedTake(20, new SocietyState { Rank = 5, Needed = 990, Done = 1 }) == 2);
-    Expect("20 to fill, 1 accepted: 1 more", Planner.AlignedTake(20, new SocietyState { Rank = 5, Needed = 990, Accepted = 1 }) == 1);
-    var moo = data.Societies.First(s => s.Name == "Moogles");
-    var others = new[] { "Loporrits", "Omicrons", "Qitari", "Dwarves" };
-    // Moogles Respected (990 at 50 a quest = 20 quests), plus four in-step societies to take the allowances it frees.
-    var st = data.Societies.ToDictionary(s => s.Id, s => s.Name == "Moogles" ? new SocietyState { Rank = 5, Reputation = 0, Needed = 990 }
-        : others.Contains(s.Name) ? new SocietyState { Rank = 4, Reputation = 0, Needed = 720 } : Maxed(s));
-    var plan = Planner.Build(data, new PlanInput(12, id => st.GetValueOrDefault(id), _ => 100, 100, Mode: PlanMode.Reputation));
-    foreach (var r in plan.Rows) Console.WriteLine($"  {r.Society.Name,-11} take {r.ToTake}  {r.Note}");
-    var m = plan.Rows.FirstOrDefault(r => r.Society.Name == "Moogles");
-    Expect($"Moogles 20 to fill: 2 today, the 10 others to the rest -> {m?.ToTake} {m?.Note}", m is { ToTake: 2 } && m.Note.Contains("3-a-day") && plan.Rows.Sum(r => r.ToTake) == 12);
-    var alone = Planner.Build(data, new PlanInput(12, id => id == moo.Id ? new SocietyState { Rank = 5, Reputation = 0, Needed = 990 } : Maxed(data.ById[id]), _ => 100, 100, Mode: PlanMode.Reputation));
-    Expect($"Moogles alone: allowances nobody else needs go back -> {alone.Rows.FirstOrDefault()?.ToTake}", alone.Rows.FirstOrDefault() is { ToTake: 3 });
-    var sworn = Planner.Build(data, new PlanInput(12, id => id == moo.Id ? new SocietyState { Rank = 7, Reputation = 0, Needed = 1730 } : Maxed(data.ById[id]), _ => 100, 100, Mode: PlanMode.Reputation));
-    Expect("rank before max: no realigning (no bonus at the last rank-up)", sworn.Rows.FirstOrDefault() is { ToTake: 3, Note: "" });
-}
-
-// 2026-12-29: aligning only while the rank-up day still fits in 12 allowances.
-// 990 at 60 = 17 quests: 3 today, then 3,3,3,3 + 2 on day 5 (that day costs 2 + 3 bonus = 5). Aligned: 2 today, 3 x 5 (costs 6).
-Console.WriteLine("== Aligned rank-ups only while the day fits in 12");
-{
-    int Aligned(params string[] names)
-    {
-        // In-step, shorter societies (12 to fill at Honored, rank-up on day 3) take the allowances the aligned ones free.
-        var st = data.Societies.ToDictionary(s => s.Id, s => names.Contains(s.Name) ? new SocietyState { Rank = 5, Reputation = 0, Needed = 990 }
-            : s.Name is "Dwarves" or "Kojin" or "Arkasodara" ? new SocietyState { Rank = 6, Reputation = 600, Needed = 1320 } : Maxed(s));
-        var plan = Planner.Build(data, new PlanInput(12, id => st.GetValueOrDefault(id), _ => 100, 100, Mode: PlanMode.Reputation));
-        foreach (var r in plan.Rows) Console.WriteLine($"  {r.Society.Name,-11} take {r.ToTake}  {r.Note}");
-        return plan.Rows.Count(r => names.Contains(r.Society.Name) && r.Note.Contains("3-a-day"));
-    }
-    var two = Aligned("Loporrits", "Omicrons");
-    Expect($"two rank-ups on day 5: both aligned (6 + 6 = 12) -> {two}", two == 2);
-    var three = Aligned("Loporrits", "Omicrons", "Qitari");
-    Expect($"three on day 5 (already 15): none aligned, they stay at 5 each -> {three}", three == 0);
 }
 
 // Rank-up days in Reputation mode: 6 quests (3, rank-up quest, 3 bonus), planned first; none for the rank-up to max.
