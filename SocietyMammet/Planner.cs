@@ -52,7 +52,10 @@ public sealed record PlanInput(
     XpTable? Xp = null,    // recorded XP; null = formula only
     Func<int, int>? ExpOf = null,   // XP into the current level, by ExpArrayIndex; null = 0
     PlanMode Mode = PlanMode.Leveling,
-    bool LatestFirst = false);  // the newest expansion's societies below max rank go first, whatever the mode
+    bool LatestFirst = false,
+    bool Align = true,           // Reputation mode: 3-a-day alignment (strategy switch for the harness's simulation)
+    bool RankUpNeedsSix = false, // Reputation mode: a rank-up day needs all 6 or waits (the v0.1.1.4 rule)
+    bool AlignLookahead = true);  // Reputation mode: align only while the rank-up day fits in 12  // the newest expansion's societies below max rank go first, whatever the mode
 
 /// <summary>AllMaxDays (Reputation mode): estimated days until every unlocked society is at max rank.</summary>
 public sealed record Plan(List<PlanRow> Rows, int Unplanned, List<PlanRow> Blocked, PlanMode Mode = PlanMode.Leveling,
@@ -279,6 +282,7 @@ public static class Planner
             // day's quests are ordinary ones and only get allowances after every other society has had its share.
             var need = rankUp switch
             {
+                RankUp.Ready or RankUp.Today when input.RankUpNeedsSix => full,
                 RankUp.Ready => Math.Min(full, SocietyData.QuestsPerSocietyPerDay),
                 RankUp.Today => Math.Min(full, Math.Max(0, fill - st.Accepted) + SocietyData.QuestsPerSocietyPerDay),
                 _ => 0,
@@ -300,7 +304,7 @@ public static class Planner
             // fills on a day's 3rd quest: accept 3, turn in 3, rank-up quest, 3 bonus. Not before the rank-up to max
             // rank (it opens no bonus). The allowances saved go to the societies below, or back here if nobody needs them.
             var aligned = Open(st);
-            if (rankUp == RankUp.None && !BonusLeft(st) && st.Rank + 1 < s.MaxRank && st.Needed > 0 && fill > 0 && fill != int.MaxValue)
+            if (input.Align && rankUp == RankUp.None && !BonusLeft(st) && st.Rank + 1 < s.MaxRank && st.Needed > 0 && fill > 0 && fill != int.MaxValue)
             {
                 var a = AlignedTake(fill, st);
                 if (a < aligned && forecast.TryGetValue(s.Id, out var fc))
@@ -308,7 +312,7 @@ public static class Planner
                     // Aligned, the bar fills on the 3rd quest of its rank-up day (same day): 6 that day instead of fc.Cost.
                     var day = (fill - st.Accepted - a) / SocietyData.QuestsPerSocietyPerDay;
                     var after = dayCost.GetValueOrDefault(day) - (day == fc.Day ? fc.Cost : 0) + 2 * SocietyData.QuestsPerSocietyPerDay;
-                    if (after <= SocietyData.AllowancesPerDay)
+                    if (after <= SocietyData.AllowancesPerDay || !input.AlignLookahead)
                     {
                         aligned = a;
                         if (day == fc.Day)

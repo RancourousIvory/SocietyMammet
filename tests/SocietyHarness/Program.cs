@@ -37,6 +37,81 @@ if (Environment.GetEnvironmentVariable("REPDUMP") != null)
     return;
 }
 
+if (Environment.GetEnvironmentVariable("SIM") != null)
+{
+    // Day-by-day simulation to every society at max rank, for comparing Reputation-mode strategies.
+    // A real character's ranks on 2026-12-28; reputation inside the bar is random (seeded), classes all 100.
+    var start = new Dictionary<uint, int> { [1]=1,[2]=2,[3]=1,[4]=1,[5]=6,[6]=4,[7]=4,[8]=4,[9]=6,[10]=6,[11]=5,[12]=8,[13]=8,[14]=8,[15]=8,[16]=4,[17]=4,[18]=5,[19]=5,[20]=4 };
+    int Run(int seed, Func<int, Func<uint, SocietyState?>, Plan> planner, out int bonusUsed, out int idle)
+    {
+        var rng = new Random(seed);
+        var st = data.Societies.ToDictionary(s => s.Id, s =>
+        {
+            var r = start[s.Id];
+            var need = r >= s.MaxRank ? 0 : data.RankRequired.GetValueOrDefault(r);
+            var gain = Math.Max(1, data.RepAt(s.Id, r));
+            return new SocietyState { Rank = r, Needed = need, Reputation = need == 0 ? 0 : rng.Next(0, need / gain) * gain };
+        });
+        bonusUsed = 0; idle = 0;
+        for (var day = 1; day <= 400; day++)
+        {
+            if (data.Societies.All(s => st[s.Id].Rank >= s.MaxRank))
+                return day - 1;
+            foreach (var x in st.Values) { x.Done = 0; x.Accepted = 0; x.RankUpsToday = 0; }
+            var plan = planner(SocietyData.AllowancesPerDay, id => st.GetValueOrDefault(id));
+            var used = 0;
+            foreach (var row in plan.Rows)
+            {
+                var s = row.Society; var x = st[s.Id];
+                void RankUp()
+                {
+                    x.Rank++;
+                    x.Reputation = 0;
+                    x.Needed = x.Rank >= s.MaxRank ? 0 : data.RankRequired.GetValueOrDefault(x.Rank);
+                    if (x.Rank < s.MaxRank) x.RankUpsToday++;
+                }
+                bool Full() => x.Needed > 0 && x.Reputation >= x.Needed;
+                for (var q = 0; q < row.ToTake && used < SocietyData.AllowancesPerDay; q++)
+                {
+                    if (Full())
+                    {
+                        if (!row.RankUpToday && x.Rank + 1 < s.MaxRank) break; // plan says the rank-up waits: no wasted quests
+                        RankUp();
+                    }
+                    if (x.Rank >= s.MaxRank || x.Done >= x.Cap) break;
+                    if (x.Done >= SocietyData.QuestsPerSocietyPerDay) bonusUsed++;
+                    x.Reputation = Math.Min(x.Needed, x.Reputation + data.RepAt(s.Id, x.Rank));
+                    x.Done++; used++;
+                }
+                if (Full() && (row.RankUpToday || x.Rank + 1 >= s.MaxRank)) RankUp();
+            }
+            // A bar full at the rank below max only needs its rank-up quest.
+            foreach (var s in data.Societies) { var x = st[s.Id]; if (x.Needed > 0 && x.Reputation >= x.Needed && x.Rank + 1 >= s.MaxRank) { x.Rank++; x.Needed = 0; } }
+            idle += SocietyData.AllowancesPerDay - used;
+        }
+        return -1;
+    }
+    var strategies = new (string Name, Func<int, Func<uint, SocietyState?>, Plan> P)[]
+    {
+        ("v0.1.1.5: fill + 3, align with lookahead", (a, f) => Planner.Build(data, new PlanInput(a, f, _ => 100, 100, Mode: PlanMode.Reputation))),
+        ("fill + 3, align always", (a, f) => Planner.Build(data, new PlanInput(a, f, _ => 100, 100, Mode: PlanMode.Reputation, AlignLookahead: false))),
+        ("fill + 3, no alignment", (a, f) => Planner.Build(data, new PlanInput(a, f, _ => 100, 100, Mode: PlanMode.Reputation, Align: false))),
+        ("v0.1.1.4: needs 6, align always", (a, f) => Planner.Build(data, new PlanInput(a, f, _ => 100, 100, Mode: PlanMode.Reputation, AlignLookahead: false, RankUpNeedsSix: true))),
+        ("needs 6, no alignment", (a, f) => Planner.Build(data, new PlanInput(a, f, _ => 100, 100, Mode: PlanMode.Reputation, Align: false, RankUpNeedsSix: true))),
+        ("v0.1.1.5 + Dawntrail first", (a, f) => Planner.Build(data, new PlanInput(a, f, _ => 100, 100, Mode: PlanMode.Reputation, LatestFirst: true))),
+        ("needs 6, no alignment + Dawntrail first", (a, f) => Planner.Build(data, new PlanInput(a, f, _ => 100, 100, Mode: PlanMode.Reputation, Align: false, RankUpNeedsSix: true, LatestFirst: true))),
+    };
+    var seeds = Enumerable.Range(1, 40).ToList();
+    var lb = new List<int>();
+    foreach (var (name, p) in strategies)
+    {
+        var days = new List<int>(); var bonus = 0; var idleAll = 0;
+        foreach (var seed in seeds) { days.Add(Run(seed, p, out var b, out var i)); bonus += b; idleAll += i; }
+        Console.WriteLine($"{name,-42} days to all max: avg {days.Average():0.00}  min {days.Min()}  max {days.Max()}  bonus quests used {bonus / (double)seeds.Count:0.0}  idle allowances {idleAll / (double)seeds.Count:0.0}");
+    }
+    return;
+}
+
 // Estimated XP per quest at both ends of each XP band.
 Console.WriteLine();
 Console.WriteLine("Estimated XP per quest (ScaledQuestXP x QuestExpModifier x ExpFactor / 100):");
